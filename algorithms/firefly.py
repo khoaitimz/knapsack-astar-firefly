@@ -109,7 +109,8 @@ def solve_firefly(
     Returns:
         The best feasible solution evaluated, including the empty selection.
         Status is "time_limit" or "max_iter". The convergence history records
-        the best value after each completed iteration.
+        the best value after each completed iteration. A result may include
+        an improvement found during an interrupted iteration.
     """
     started_at = perf_counter()
     if config is None:
@@ -126,7 +127,7 @@ def solve_firefly(
     best_value = 0.0
     best_weight = 0.0
 
-    def evaluate_position(position: NDArray[np.float64]) -> float:
+    def evaluate_position(position: NDArray[np.float64]) -> float | None:
         nonlocal best_bits, best_value, best_weight
 
         # The sigmoid is increasing and crosses 0.5 at zero.
@@ -134,6 +135,8 @@ def solve_firefly(
         value, weight, feasible = evaluate_binary_solution(problem, bits)
         # Re-evaluate each repaired vector against the shared feasibility rule.
         while not feasible:
+            if perf_counter() >= deadline:
+                return None
             bits = repair_solution(problem, bits, strategy="density_asc")
             value, weight, feasible = evaluate_binary_solution(problem, bits)
 
@@ -143,37 +146,45 @@ def solve_firefly(
 
     positions: list[NDArray[np.float64]] = []
     brightness: list[float] = []
-    alpha = config.alpha
-    history: list[float] = []
 
-    def move_toward_brighter_fireflies(index: int) -> bool:
-        for other, other_value in enumerate(brightness):
-            if perf_counter() >= deadline:
-                return False
-            if other_value <= brightness[index]:
-                continue
+    def update_positions(alpha: float) -> bool:
+        for index in range(len(positions)):
+            for other, other_value in enumerate(brightness):
+                if perf_counter() >= deadline:
+                    return False
+                if other_value <= brightness[index]:
+                    continue
 
-            delta = positions[other] - positions[index]
-            squared_distance = float(np.dot(delta, delta)) / item_count
-            attraction = config.beta0
-            if config.gamma > 0.0:
-                attraction *= math.exp(-config.gamma * squared_distance)
-            noise = rng.uniform(-0.5, 0.5, size=item_count)
-            position = positions[index] + attraction * delta + alpha * noise
-            positions[index] = np.clip(position, config.coord_min, config.coord_max)
-            brightness[index] = evaluate_position(positions[index])
+                delta = positions[other] - positions[index]
+                attraction = config.beta0
+                if config.gamma > 0.0:
+                    squared_distance = float(np.dot(delta, delta)) / item_count
+                    attraction *= math.exp(-config.gamma * squared_distance)
+                noise = rng.uniform(-0.5, 0.5, size=item_count)
+                position = positions[index] + attraction * delta + alpha * noise
+                position = np.clip(position, config.coord_min, config.coord_max)
+                value = evaluate_position(position)
+                if value is None:
+                    return False
+                positions[index] = position
+                brightness[index] = value
         return True
 
     for _ in range(config.population_size):
         if perf_counter() >= deadline:
             break
         position = rng.uniform(config.coord_min, config.coord_max, size=item_count)
+        value = evaluate_position(position)
+        if value is None:
+            break
         positions.append(position)
-        brightness.append(evaluate_position(position))
+        brightness.append(value)
 
+    alpha = config.alpha
+    history: list[float] = []
     if len(positions) == config.population_size:
         for _ in range(config.max_iterations):
-            if not all(move_toward_brighter_fireflies(index) for index in range(len(positions))):
+            if not update_positions(alpha):
                 break
             history.append(best_value)
             alpha *= config.alpha_decay

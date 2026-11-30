@@ -116,12 +116,50 @@ class TestFireflyInterface(unittest.TestCase):
 
     def test_time_limit_returns_best_solution_from_partial_initialization(self) -> None:
         config = FireflyConfig(population_size=2, coord_min=1.0, coord_max=2.0, time_limit_sec=0.5)
-        with patch("algorithms.firefly.perf_counter", side_effect=[0.0, 0.0, 1.0, 1.0]):
+        with patch("algorithms.firefly.perf_counter", side_effect=[0.0, 0.0, 0.0, 1.0, 1.0]):
             result = solve_firefly(self.problem, config)
 
         self.assertEqual(result.status, "time_limit")
         self.assertEqual(result.binary_vector, [0, 1])
         self.assertEqual(result.metrics, {"iterations": 0, "convergence_history": []})
+
+    def test_time_limit_keeps_an_improvement_from_an_interrupted_iteration(self) -> None:
+        problem = KnapsackProblem(self.problem.items, capacity=12.0)
+        config = FireflyConfig(
+            population_size=2, max_iterations=2, alpha=0.0, beta0=0.5, gamma=0.0
+        )
+        now = 0.0
+
+        def draw_uniform(low: float, high: float, size: int) -> np.ndarray:
+            nonlocal now
+            if low == -0.5:
+                now = config.time_limit_sec
+                return np.zeros(size)
+            return next(initial_positions)
+
+        initial_positions = iter((np.array([-0.1, 0.5]), np.array([0.5, -0.1])))
+        with (
+            patch("algorithms.firefly.perf_counter", side_effect=lambda: now),
+            patch("algorithms.firefly.np.random.default_rng") as make_rng,
+        ):
+            make_rng.return_value.uniform.side_effect = draw_uniform
+            result = solve_firefly(problem, config)
+
+        self.assertEqual(result.status, "time_limit")
+        self.assertEqual(result.total_value, 25.0)
+        self.assertEqual(result.metrics, {"iterations": 0, "convergence_history": []})
+
+    def test_time_limit_stops_repeated_repair(self) -> None:
+        problem = KnapsackProblem(
+            [Item(0.0, 0.4), Item(1.0, 0.1), Item(1.0, 0.2)], capacity=0.3
+        )
+        config = FireflyConfig(population_size=2, coord_min=1.0, coord_max=2.0, time_limit_sec=0.5)
+        with patch("algorithms.firefly.perf_counter", side_effect=[0.0, 0.0, 0.0, 1.0, 1.0]):
+            result = solve_firefly(problem, config)
+
+        self.assertEqual(result.status, "time_limit")
+        self.assertEqual(result.binary_vector, [0, 0, 0])
+        self.assertTrue(result.is_feasible)
 
 
 if __name__ == "__main__":
