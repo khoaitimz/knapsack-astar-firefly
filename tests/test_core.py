@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError, replace
 from itertools import product
 import json
+import math
 from pathlib import Path
 import random
 import tempfile
@@ -284,6 +285,153 @@ class TestEvaluation(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             compute_upper_bound(self.problem, start_index=-1, remaining_capacity=10.0)
+
+    def test_evaluation_matches_all_subset_totals(self) -> None:
+        for bits in product((0, 1), repeat=self.problem.num_items):
+            with self.subTest(bits=bits):
+                chosen = [item for bit, item in zip(bits, self.problem.items) if bit]
+                value = math.fsum(item.value for item in chosen)
+                weight = math.fsum(item.weight for item in chosen)
+                self.assertEqual(
+                    evaluate_binary_solution(self.problem, bits),
+                    (value, weight, weight <= self.problem.capacity),
+                )
+
+    def test_evaluation_and_repair_reject_invalid_vectors(self) -> None:
+        invalid = (
+            None, 1, "1001", {0, 1}, iter([1, 0, 0, 1]), [], [1],
+            [1, 0, 0, 1, 0], [1, 2, 0, 1], [1, -1, 0, 1],
+            [True, 0, 0, 1], [1, 0.0, 0, 1], [1, "0", 0, 1],
+        )
+        for vector in invalid:
+            for function in (evaluate_binary_solution, repair_solution):
+                with self.subTest(function=function.__name__, vector=vector):
+                    with self.assertRaises(ValueError):
+                        function(self.problem, vector)
+
+    def test_evaluation_functions_reject_invalid_problem_types(self) -> None:
+        for problem in (None, {}, "problem"):
+            with self.subTest(problem=problem):
+                with self.assertRaises(ValueError):
+                    evaluate_binary_solution(problem, [1])
+                with self.assertRaises(ValueError):
+                    repair_solution(problem, [1])
+                with self.assertRaises(ValueError):
+                    compute_upper_bound(problem, 0, 1.0)
+
+    def test_repair_returns_feasible_subset_without_mutating_input(self) -> None:
+        for bits in product((0, 1), repeat=self.problem.num_items):
+            original = list(bits)
+            repaired = repair_solution(self.problem, original)
+            with self.subTest(bits=bits):
+                self.assertEqual(original, list(bits))
+                self.assertIsNot(repaired, original)
+                self.assertTrue(evaluate_binary_solution(self.problem, repaired)[2])
+                self.assertTrue(all(new <= old for new, old in zip(repaired, bits)))
+                self.assertEqual(repair_solution(self.problem, repaired), repaired)
+                if evaluate_binary_solution(self.problem, bits)[2]:
+                    self.assertEqual(repaired, original)
+
+    def test_repair_accepts_tuple_and_preserves_feasible_selection(self) -> None:
+        self.assertEqual(repair_solution(self.problem, (1, 0, 0, 1)), [1, 0, 0, 1])
+        self.assertEqual(repair_solution(self.problem, (0, 0, 0, 0)), [0, 0, 0, 0])
+
+    def test_repair_breaks_density_ties_by_weight_then_index(self) -> None:
+        problem = KnapsackProblem(
+            [Item(value=2.0, weight=1.0), Item(value=4.0, weight=2.0)], capacity=2.0,
+        )
+        self.assertEqual(repair_solution(problem, [1, 1]), [1, 0])
+        equal_items = KnapsackProblem(
+            [Item(value=2.0, weight=1.0), Item(value=2.0, weight=1.0)], capacity=1.0,
+        )
+        self.assertEqual(repair_solution(equal_items, [1, 1]), [0, 1])
+
+    def test_repair_rejects_unsupported_strategy(self) -> None:
+        for strategy in ("unknown", "", None, 1):
+            with self.subTest(strategy=strategy), self.assertRaises(ValueError):
+                repair_solution(self.problem, [0, 0, 0, 0], strategy=strategy)
+
+    def test_repair_handles_weight_cancellation_and_all_overweight_items(self) -> None:
+        problem = KnapsackProblem(
+            [Item(value=0.0, weight=1e16), Item(value=2.0, weight=1.0)], capacity=0.5,
+        )
+        repaired = repair_solution(problem, [1, 1])
+        self.assertEqual(repaired, [0, 0])
+        self.assertEqual(evaluate_binary_solution(problem, repaired), (0.0, 0.0, True))
+
+    def test_evaluation_and_repair_handle_overflowing_weight_sum(self) -> None:
+        problem = KnapsackProblem(
+            [Item(value=1.0, weight=1e308), Item(value=1.0, weight=1e308)], capacity=1e308,
+        )
+        self.assertEqual(evaluate_binary_solution(problem, [1, 1]), (2.0, math.inf, False))
+        repaired = repair_solution(problem, [1, 1])
+        self.assertEqual(repaired, [0, 1])
+        self.assertTrue(evaluate_binary_solution(problem, repaired)[2])
+
+    def test_upper_bound_uses_positions_in_sorted_order(self) -> None:
+        order = (2, 0, 3, 1)
+        self.assertEqual(compute_upper_bound(self.problem, 1, 20.0, order), 39.0)
+        self.assertEqual(compute_upper_bound(self.problem, 0, 5.5, order), 11.5)
+        self.assertEqual(compute_upper_bound(self.problem, 0, 100.0, order), 75.0)
+        self.assertEqual(compute_upper_bound(self.problem, 0, -1.0, order), 0.0)
+        for start_index in range(len(order) + 1):
+            with self.subTest(start_index=start_index):
+                self.assertEqual(
+                    compute_upper_bound(self.problem, start_index, 20.0),
+                    compute_upper_bound(self.problem, start_index, 20.0, order),
+                )
+
+    def test_upper_bound_does_not_skip_tiny_remaining_weights(self) -> None:
+        problem = KnapsackProblem(
+            [Item(value=2.0, weight=1e-13), Item(value=1.0, weight=1e-13)],
+            capacity=2e-13,
+        )
+        self.assertEqual(compute_upper_bound(problem, 0, problem.capacity), 3.0)
+
+    def test_upper_bound_accepts_either_order_for_equal_densities(self) -> None:
+        problem = KnapsackProblem(
+            [Item(value=2.0, weight=1.0), Item(value=4.0, weight=2.0)], capacity=2.0,
+        )
+        for order in ((0, 1), (1, 0)):
+            with self.subTest(order=order):
+                self.assertEqual(compute_upper_bound(problem, 0, 2.0, order), 4.0)
+
+    def test_upper_bound_rejects_invalid_arguments(self) -> None:
+        for start in (-1, 5, 0.5, True, None, "0"):
+            with self.subTest(start=start), self.assertRaises(ValueError):
+                compute_upper_bound(self.problem, start, 20.0)
+        for capacity in (None, "20", True, float("nan"), math.inf, -math.inf):
+            with self.subTest(capacity=capacity), self.assertRaises(ValueError):
+                compute_upper_bound(self.problem, 0, capacity)
+        for order in (
+            (), [2, 0, 3, 1], (2, 0, 3), (2, 0, 3, 1, 1),
+            (2, 0, 3, 3), (2, 0, 3, 4), (2, 0, 3, -1),
+            (2, 0, 3, True), (2, 0, 3, 1.0), (0, 2, 3, 1),
+        ):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                compute_upper_bound(self.problem, 0, 20.0, order)
+
+    def test_upper_bound_dominates_every_discrete_completion(self) -> None:
+        # Integer data and half-integer capacities keep the oracle exact in float.
+        rng = random.Random(2026)
+        for _ in range(5):
+            problem = KnapsackProblem(
+                [Item(value=float(rng.randrange(21)), weight=float(rng.randrange(1, 10)))
+                 for _ in range(6)], capacity=15.0,
+            )
+            order = tuple(sorted(range(len(problem)), key=lambda i: problem[i].density, reverse=True))
+            for start in range(len(problem) + 1):
+                suffix = order[start:]
+                for capacity in (0.0, 0.5, 3.0, 7.5, 15.0, 100.0):
+                    best = 0.0
+                    for bits in product((0, 1), repeat=len(suffix)):
+                        chosen = [problem[i] for i, bit in zip(suffix, bits) if bit]
+                        if sum(item.weight for item in chosen) <= capacity:
+                            best = max(best, sum(item.value for item in chosen))
+                    with self.subTest(start=start, capacity=capacity, items=problem.items):
+                        bound = compute_upper_bound(problem, start, capacity, order)
+                        self.assertGreaterEqual(bound, best)
+                        self.assertLessEqual(bound, sum(problem[i].value for i in suffix))
 
 
 class TestDatasetIO(unittest.TestCase):
