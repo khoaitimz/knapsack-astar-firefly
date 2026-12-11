@@ -14,72 +14,41 @@ from core.dataset import generate_dataset, load_dataset_csv, load_dataset_json, 
 from core.evaluation import evaluate_binary_solution
 from core.knapsack import Item, KnapsackProblem, SolutionResult
 
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATASETS_DIR = PROJECT_ROOT / "assets" / "datasets"
-
-try:
-    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-    from matplotlib.figure import Figure
-    from PySide6.QtCore import Qt, QThread, Signal
-    from PySide6.QtGui import QFont
-    from PySide6.QtWidgets import (
-        QComboBox,
-        QDoubleSpinBox,
-        QFileDialog,
-        QFormLayout,
-        QGroupBox,
-        QHBoxLayout,
-        QHeaderView,
-        QLabel,
-        QMainWindow,
-        QMessageBox,
-        QPushButton,
-        QSpinBox,
-        QSplitter,
-        QTableWidget,
-        QTableWidgetItem,
-        QTextEdit,
-        QVBoxLayout,
-        QWidget,
-    )
-
-    PYSIDE6_AVAILABLE = True
-except ImportError:
-    PYSIDE6_AVAILABLE = False
-
-    class QThread:  # type: ignore[no-redef]
-        def __init__(self, parent: Any = None) -> None:
-            pass
-
-        def start(self) -> None:
-            pass
-
-    class Signal:  # type: ignore[no-redef]
-        def __init__(self, *types: Any) -> None:
-            pass
-
-        def emit(self, *args: Any) -> None:
-            pass
-
-        def connect(self, slot: Any) -> None:
-            pass
-
-    class QMainWindow:  # type: ignore[no-redef]
-        def __init__(self, parent: Any = None) -> None:
-            pass
 
 
 class SolverWorker(QThread):
     """Background thread worker to execute Knapsack solvers asynchronously."""
 
-    if PYSIDE6_AVAILABLE:
-        finished = Signal(SolutionResult)
-        compare_finished = Signal(object, object)
-        error = Signal(str)
-    else:
-        finished = Signal(object)
-        compare_finished = Signal(object, object)
-        error = Signal(str)
+    finished = Signal(SolutionResult)
+    compare_finished = Signal(object, object)
+    error = Signal(str)
 
     def __init__(
         self,
@@ -123,48 +92,46 @@ class SolverWorker(QThread):
             self.error.emit(str(exc))
 
 
-if PYSIDE6_AVAILABLE:
+class ConvergenceCanvas(FigureCanvasQTAgg):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        self.figure = Figure(figsize=(6.2, 3.4), layout="constrained")
+        super().__init__(self.figure)
+        self.setParent(parent)
+        self.axes = self.figure.add_subplot(111)
+        self._draw_empty()
 
-    class ConvergenceCanvas(FigureCanvasQTAgg):
-        def __init__(self, parent: QWidget | None = None) -> None:
-            self.figure = Figure(figsize=(6.2, 3.4), layout="constrained")
-            super().__init__(self.figure)
-            self.setParent(parent)
-            self.axes = self.figure.add_subplot(111)
-            self._draw_empty()
+    def _draw_empty(self) -> None:
+        self.axes.clear()
+        self.axes.set_title("Firefly convergence")
+        self.axes.set_xlabel("Iteration")
+        self.axes.set_ylabel("Best value")
+        self.axes.grid(True, alpha=0.3)
+        self.draw()
 
-        def _draw_empty(self) -> None:
-            self.axes.clear()
-            self.axes.set_title("Firefly convergence")
-            self.axes.set_xlabel("Iteration")
-            self.axes.set_ylabel("Best value")
-            self.axes.grid(True, alpha=0.3)
-            self.draw()
-
-        def plot_history(
-            self,
-            history: list[float],
-            astar_value: float | None = None,
-        ) -> None:
-            self.axes.clear()
-            if history:
-                xs = list(range(1, len(history) + 1))
-                self.axes.plot(xs, history, color="#1f6aa5", marker="o", markersize=3, label="Firefly")
-            if astar_value is not None:
-                self.axes.axhline(
-                    astar_value,
-                    color="#c0392b",
-                    linestyle="--",
-                    linewidth=1.4,
-                    label=f"A* = {astar_value:.4g}",
-                )
-            self.axes.set_title("Firefly convergence")
-            self.axes.set_xlabel("Iteration")
-            self.axes.set_ylabel("Best value")
-            self.axes.grid(True, alpha=0.3)
-            if history or astar_value is not None:
-                self.axes.legend(loc="best")
-            self.draw()
+    def plot_history(
+        self,
+        history: list[float],
+        astar_value: float | None = None,
+    ) -> None:
+        self.axes.clear()
+        if history:
+            xs = list(range(1, len(history) + 1))
+            self.axes.plot(xs, history, color="#1f6aa5", marker="o", markersize=3, label="Firefly")
+        if astar_value is not None:
+            self.axes.axhline(
+                astar_value,
+                color="#c0392b",
+                linestyle="--",
+                linewidth=1.4,
+                label=f"A* = {astar_value:.4g}",
+            )
+        self.axes.set_title("Firefly convergence")
+        self.axes.set_xlabel("Iteration")
+        self.axes.set_ylabel("Best value")
+        self.axes.grid(True, alpha=0.3)
+        if history or astar_value is not None:
+            self.axes.legend(loc="best")
+        self.draw()
 
 
 class KnapsackMainWindow(QMainWindow):
@@ -179,9 +146,6 @@ class KnapsackMainWindow(QMainWindow):
         self.init_ui()
 
     def init_ui(self) -> None:
-        if not PYSIDE6_AVAILABLE:
-            return
-
         self.setWindowTitle("0/1 Knapsack Solver - A* Search & Firefly Algorithm")
         self.resize(1280, 820)
 
@@ -360,8 +324,6 @@ class KnapsackMainWindow(QMainWindow):
 
     def set_problem(self, problem: KnapsackProblem) -> None:
         self.problem = problem
-        if not PYSIDE6_AVAILABLE:
-            return
         self.capacity_spin.setValue(float(problem.capacity))
         self.items_table.setRowCount(0)
         for item in problem.items:
@@ -369,8 +331,6 @@ class KnapsackMainWindow(QMainWindow):
 
     def run_solver(self, algorithm: str) -> None:
         if self.problem is None:
-            return
-        if not PYSIDE6_AVAILABLE:
             return
         self._start_worker(algorithm)
 
@@ -385,9 +345,8 @@ class KnapsackMainWindow(QMainWindow):
 
     def on_solver_error(self, message: str) -> None:
         self._set_running(False)
-        if PYSIDE6_AVAILABLE:
-            QMessageBox.critical(self, "Lỗi thuật toán", message)
-            self.status_label.setText("Lỗi.")
+        QMessageBox.critical(self, "Lỗi thuật toán", message)
+        self.status_label.setText("Lỗi.")
 
     def on_compare_finished(self, astar_result: SolutionResult, firefly_result: SolutionResult) -> None:
         self._set_running(False)
@@ -413,8 +372,7 @@ class KnapsackMainWindow(QMainWindow):
         try:
             config = self._firefly_config()
         except ValueError as exc:
-            if PYSIDE6_AVAILABLE:
-                QMessageBox.warning(self, "Tham số Firefly không hợp lệ", str(exc))
+            QMessageBox.warning(self, "Tham số Firefly không hợp lệ", str(exc))
             return
         self._astar_result = None
         self._firefly_result = None
@@ -422,26 +380,21 @@ class KnapsackMainWindow(QMainWindow):
             problem=self.problem,
             algorithm=algorithm,
             firefly_config=config,
-            astar_time_limit_sec=float(self.astar_time_spin.value()) if PYSIDE6_AVAILABLE else 5.0,
-            astar_max_expanded_nodes=int(self.astar_nodes_spin.value()) if PYSIDE6_AVAILABLE else 100_000,
-            parent=self if PYSIDE6_AVAILABLE else None,
+            astar_time_limit_sec=float(self.astar_time_spin.value()),
+            astar_max_expanded_nodes=int(self.astar_nodes_spin.value()),
+            parent=self,
         )
         self.worker.finished.connect(self.on_solver_finished)
         self.worker.error.connect(self.on_solver_error)
-        if PYSIDE6_AVAILABLE:
-            self.worker.compare_finished.connect(self.on_compare_finished)
+        self.worker.compare_finished.connect(self.on_compare_finished)
         self._set_running(True)
         self.worker.start()
 
     def _set_running(self, running: bool) -> None:
-        if not PYSIDE6_AVAILABLE:
-            return
         self.run_btn.setEnabled(not running)
         self.status_label.setText("Đang chạy..." if running else "Hoàn tất.")
 
     def _firefly_config(self) -> FireflyConfig:
-        if not PYSIDE6_AVAILABLE:
-            return FireflyConfig()
         seed_val = int(self.fa_seed_spin.value())
         return FireflyConfig(
             population_size=int(self.fa_pop_spin.value()),
@@ -455,8 +408,6 @@ class KnapsackMainWindow(QMainWindow):
         )
 
     def _add_item_row(self, item_id: str = "", value: float = 1.0, weight: float = 1.0) -> None:
-        if not PYSIDE6_AVAILABLE:
-            return
         row = self.items_table.rowCount()
         self.items_table.insertRow(row)
         self.items_table.setItem(row, 0, QTableWidgetItem(str(item_id)))
@@ -475,8 +426,6 @@ class KnapsackMainWindow(QMainWindow):
         return "" if item is None else item.text().strip()
 
     def _problem_from_table(self) -> KnapsackProblem | None:
-        if not PYSIDE6_AVAILABLE:
-            return self.problem
         items: list[Item] = []
         try:
             for row in range(self.items_table.rowCount()):
@@ -572,7 +521,7 @@ class KnapsackMainWindow(QMainWindow):
             self.selected_table.setItem(row, 3, QTableWidgetItem(str(item.weight)))
 
     def _render_results(self) -> None:
-        if not PYSIDE6_AVAILABLE or self.problem is None:
+        if self.problem is None:
             return
         blocks: list[str] = []
         display = self._firefly_result or self._astar_result
