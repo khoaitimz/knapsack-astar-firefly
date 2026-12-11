@@ -1,164 +1,108 @@
 # 0/1 Knapsack Problem Solver: A* Search & Firefly Algorithm
 
-Đồ án môn **Trí tuệ nhân tạo (Artificial Intelligence)**.  
-**Hạn nộp:** 16/12/2026.
+Đồ án môn **Trí tuệ nhân tạo**. Hạn nộp: 16/12/2026.
 
----
+Dự án cài đặt và so sánh hai phương pháp giải 0/1 Knapsack:
 
-## 1. Giới thiệu đề tài
+- **A\* Search:** tìm kiếm chính xác, cắt tỉa bằng cận thư giãn phân số.
+- **Firefly Algorithm:** metaheuristic liên tục, ánh xạ nhị phân (ngưỡng 0), `repair_solution` khi vượt sức chứa.
 
-Dự án nghiên cứu, hiện thực hóa và so sánh thực nghiệm hai phương pháp giải bài toán tối ưu hóa tổ hợp kinh điển **0/1 Knapsack Problem**:
-1. **A* Search (TV2):** Thuật toán tìm kiếm cây quyết định chính xác (Exact Search) kết hợp cắt tỉa cận trên (Branch-and-Bound pruning) dựa trên hàm thư giãn phân số (Fractional Knapsack relaxation). Đảm bảo tính admissible và tìm ra nghiệm tối ưu toàn cục.
-2. **Firefly Algorithm (TV3):** Thuật toán tiến hóa bầy đàn (Swarm Intelligence Metaheuristic) mô phỏng hành vi phát sáng và thu hút của đom đóm. Sử dụng hàm Sigmoid ánh xạ không gian liên tục sang vectơ nhị phân kết hợp cơ chế sửa nghiệm vi phạm ràng buộc sức chứa (`repair_solution`).
+## Phân công
 
----
+| Thành viên | Phạm vi |
+| :--- | :--- |
+| TV1 | `core/`, `docs/DATA.md`, `assets/datasets/`, `tests/test_core.py` |
+| TV2 | `algorithms/astar.py`, `main.py`, `requirements.txt`, `.gitignore`, `tests/test_astar.py`, `docs/INTERFACE_CONTRACT.md` |
+| TV3 | `algorithms/firefly.py`, `docs/SUMMARY.md`, `tests/test_firefly.py` |
+| TV4 | `gui/`, `experiments/`, `tests/test_integration.py`, `README.md` |
 
-## 2. Phân công trách nhiệm nhóm (4 thành viên)
-
-| Thành viên | File chính phụ trách | Module & Nhiệm vụ chính |
-| :--- | :--- | :--- |
-| **TV1** | `core/*`, `docs/DATA.md`, `assets/datasets/*`, `tests/test_core.py` | Mô hình hóa dữ liệu bài toán (`Item`, `KnapsackProblem`), sinh/nạp dữ liệu (JSON/CSV), hàm đánh giá (`evaluate_binary_solution`), sửa nghiệm (`repair_solution`), tính cận trên (`compute_upper_bound`). |
-| **TV2** | `algorithms/astar.py`, `main.py`, `requirements.txt`, `.gitignore`, `tests/test_astar.py`, `docs/INTERFACE_CONTRACT.md` | Thiết kế toán học & cài đặt thuật toán A* Search với Branch-and-Bound pruning, CLI entrypoint, quản lý contract và điều phối Git integration. |
-| **TV3** | `algorithms/firefly.py`, `docs/SUMMARY.md`, `tests/test_firefly.py` | Cài đặt Firefly Algorithm với Sigmoid discretization, điều khiển siêu tham số (`FireflyConfig`), ghi nhận lịch sử hội tụ. |
-| **TV4** | `gui/*`, `experiments/*`, `tests/test_integration.py`, `README.md` | Thiết kế giao diện trực quan `PySide6`, Worker chạy nền (`QThread`), khung thực nghiệm so sánh tự động (`benchmark.py`), tổng hợp báo cáo & slide. |
-
----
-
-## 3. Cấu trúc thư mục dự án
+## Cấu trúc
 
 ```text
-knapsack-ai-project/
-├── main.py                     # Entry point chính của ứng dụng
-├── requirements.txt            # Danh sách thư viện phụ thuộc
-├── README.md                   # Hướng dẫn chi tiết
-├── .gitignore                  # Cấu hình bỏ qua file rác và cache
-├── core/                       # Package mô hình bài toán & đánh giá
-│   ├── __init__.py
-│   ├── knapsack.py             # Item, KnapsackProblem, SolutionResult
-│   ├── dataset.py              # Đọc/ghi JSON, CSV và sinh dữ liệu ngẫu nhiên
-│   └── evaluation.py           # evaluate, repair, compute_upper_bound
-├── algorithms/                 # Package thuật toán AI
-│   ├── __init__.py
-│   ├── astar.py                # Thuật toán A* Search (TV2)
-│   └── firefly.py              # Thuật toán Firefly Algorithm (TV3)
-├── gui/                        # Giao diện đồ họa người dùng
-│   ├── __init__.py
-│   └── main_window.py          # PySide6 GUI & SolverWorker
-├── experiments/                # Bộ công cụ thực nghiệm & benchmark
-│   ├── __init__.py
-│   ├── benchmark.py            # Chạy benchmark tự động & xuất CSV/JSON
-│   └── results/                # Lưu trữ kết quả thực nghiệm
-├── tests/                      # Bộ kiểm thử tự động
-│   ├── __init__.py
-│   ├── test_core.py            # Kiểm thử core module
-│   ├── test_astar.py           # Kiểm thử A* contract
-│   ├── test_firefly.py         # Kiểm thử Firefly contract
-│   └── test_integration.py    # Kiểm thử tích hợp toàn hệ thống
-├── docs/                       # Tài liệu đặc tả kỹ thuật
-│   ├── INTERFACE_CONTRACT.md   # Bản hợp đồng giao diện chính thức
-│   ├── DATA.md                 # Đặc tả cấu trúc dữ liệu
-│   └── SUMMARY.md              # Bảng tóm tắt & so sánh thuật toán
-└── assets/
-    └── datasets/               # Các file dữ liệu mẫu (.json, .csv)
-        ├── sample_01.json
-        └── sample_01.csv
+main.py
+requirements.txt
+core/                 Item, KnapsackProblem, dataset, evaluation
+algorithms/           solve_astar, solve_firefly, FireflyConfig
+gui/main_window.py    PySide6 + SolverWorker (QThread)
+experiments/
+  benchmark.py
+  results/            CSV, JSON, PNG
+tests/
+docs/
+assets/datasets/
 ```
 
----
+## Cài đặt
 
-## 4. Hướng dẫn cài đặt & Chạy ứng dụng
+Python >= 3.10.
 
-### 4.1. Yêu cầu hệ thống
-- Python `>= 3.10` (khuyến nghị Python 3.11 hoặc 3.12).
-- Hệ điều hành: macOS, Linux, hoặc Windows.
-
-### 4.2. Khởi tạo môi trường ảo (Virtual Environment)
-
-```bash
-# Di chuyển vào thư mục dự án
-cd "knapsack-a*-firefly"
-
-# Khởi tạo virtual environment
-python3 -m venv .venv
-
-# Kích hoạt virtual environment:
-# Trên macOS / Linux:
-source .venv/bin/activate
-# Trên Windows (cmd / PowerShell):
-# .venv\Scripts\activate
+```powershell
+cd knapsack-astar-firefly
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements.txt
 ```
 
-### 4.3. Cài đặt các thư viện cần thiết
+Linux/macOS: `source .venv/bin/activate`.
 
-```bash
-pip install --upgrade pip
-pip install -r requirements.txt
-```
+Thư viện: `numpy`, `PySide6`, `matplotlib`, `pytest`.
 
-### 4.4. Chạy chương trình
+## Chạy GUI
 
-#### Chạy giao diện đồ họa GUI (PySide6):
-```bash
+```powershell
 python main.py
 ```
-*(Nếu môi trường chưa cài đặt PySide6 hoặc chạy qua SSH/headless, chương trình sẽ tự động fallback sang chế độ CLI demo)*
 
----
+Cửa sổ `KnapsackMainWindow`: nhập bảng vật phẩm, tải JSON/CSV từ `assets/datasets/`, sinh dữ liệu (`generate_dataset`), chọn A*, Firefly hoặc so sánh, chạy trên `SolverWorker`. Thiếu PySide6 thì chương trình chuyển CLI A*.
 
-## 5. Chạy bộ kiểm thử (Automated Tests)
+CLI:
 
-Dự án hỗ trợ chạy test qua standard library `unittest` hoặc `pytest`:
+```powershell
+python main.py --cli --dataset assets/datasets/sample_01.json
+python main.py --n-items 20 --seed 42 --time-limit 5
+```
 
-```bash
-# Chạy toàn bộ test bằng unittest
-python3 -m unittest discover -s tests -v
+## Chạy thực nghiệm
 
-# Hoặc nếu dùng pytest:
+```powershell
+python experiments/benchmark.py
+```
+
+Bộ kịch bản: n = 10, 15, 20, 30, 50, 100, 200; bốn dạng `random` / `correlated` / `tight` / `wide`. A* `time_limit_sec=5`. Firefly `fa_runs=10` (seed lệch nhau).
+
+Kết quả ghi vào `experiments/results/`:
+
+| File | Nội dung |
+| :--- | :--- |
+| `benchmark_records.csv` / `.json` | Từng lần chạy A* (1) và FA (`fa_runs`) |
+| `benchmark_summary.csv` / `.json` | best / mean / std FA, thời gian, optimality gap % khi A* `optimal` |
+| `runtime_vs_n.png` | Thời gian theo n |
+| `quality_vs_n.png` | Giá trị nghiệm theo n |
+| `optimality_gap_vs_n.png` | Gap FA so với A* |
+| `fa_convergence_endpoint.png` | Giá trị cuối lịch sử hội tụ FA (run 0) |
+
+Gap không tính khi A* dừng `time_limit` hoặc `max_expanded`.
+
+## Kiểm thử
+
+```powershell
 pytest tests/ -v
 ```
 
----
+Hoặc: `python -m unittest discover -s tests -v`.
 
-## 6. Luồng dữ liệu (Data Flow)
+## Kết quả thực nghiệm (chạy trên máy này)
 
-```text
-[Input: UI Form / File JSON/CSV / Dataset Generator]
-                         │
-                         ▼
-             [KnapsackProblem (core)]
-                         │
-         ┌───────────────┴───────────────┐
-         ▼                               ▼
- [solve_astar (TV2)]            [solve_firefly (TV3)]
-         │                               │
-         └───────────────┬───────────────┘
-                         ▼
-              [SolutionResult (core)]
-                         │
-         ┌───────────────┴───────────────┐
-         ▼                               ▼
-[PySide6 Main Window (TV4)]    [Benchmark Summary (TV4)]
-```
+Trung bình 4 kịch bản mỗi n; thời gian FA là mean 10 run.
 
----
+| n | A* (ms) | FA (ms) | A* value | FA mean | Gap % (khi A* optimal) | A* status |
+| ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 10 | 0.71 | 179 | 170 | 156 | 5.2 | 4/4 optimal |
+| 15 | 11.4 | 207 | 249 | 226 | 7.5 | 4/4 optimal |
+| 20 | 112 | 229 | 343 | 308 | 8.6 | 4/4 optimal |
+| 30 | 327 | 110 | 535 | 444 | 19.2 | 3 optimal, 1 `max_expanded` (correlated) |
+| 50 | 496 | 146 | 969 | 777 | 21.5 | 3 optimal, 1 `max_expanded` (correlated) |
+| 100 | 789 | 79 | 1828 | 1375 | 28.4 | 3 optimal, 1 `max_expanded` (correlated) |
+| 200 | 1276 | 147 | 3574 | 2637 | 30.5 | 3 optimal, 1 `time_limit` (correlated, ~5000 ms) |
 
-## 7. Quy định Git & Quy trình phối hợp nhóm
-
-1. **Tuân thủ Interface Contract:** Mọi thay đổi trong `docs/INTERFACE_CONTRACT.md` phải được toàn nhóm thảo luận và phê duyệt trước khi cập nhật.
-2. **Quy tắc tạo nhánh:**
-   - TV1: `feature/core-dataset-eval`
-   - TV2: `feature/astar-algorithm`
-   - TV3: `feature/firefly-algorithm`
-   - TV4: `feature/gui-benchmark`
-3. **Quy tắc Commit & Review:**
-   - Rebase nhánh của mình với `origin/main` trước khi tạo Pull Request:
-     ```bash
-     git fetch origin
-     git rebase origin/main
-     ```
-   - Chạy kiểm thử nội bộ để đảm bảo 100% test pass trước khi yêu cầu review.
-   - Mỗi Pull Request phải có ít nhất 2 thành viên review theo sơ đồ đã phân công:
-     - TV1 review TV2, TV3.
-     - TV2 review TV1, TV4.
-     - TV3 review TV1, TV2.
-     - TV4 review TV3, TV4.
+A* nhanh và đúng tối ưu trên `random` / `tight` / `wide` tới n=200. Dữ liệu tương quan mạnh làm A* nổ nút từ n=30 (`max_expanded`), n=200 chạm `time_limit`. FA chậm hơn A* khi n nhỏ, nhanh hơn khi n lớn, gap tăng theo n (khoảng 5% ở n=10, khoảng 30% ở n=200 trên các bộ A* còn chứng minh tối ưu). FA bám sát A* trên `correlated` (gap ~0.1–0.3% khi A* kịp optimal).
