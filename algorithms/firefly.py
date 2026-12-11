@@ -27,6 +27,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from time import perf_counter
+
+import numpy as np
+from numpy.typing import NDArray
 
 from core.evaluation import evaluate_binary_solution, repair_solution
 from core.knapsack import KnapsackProblem, SolutionResult
@@ -61,13 +65,13 @@ class FireflyConfig:
     seed: int | None = 42
 
     def __post_init__(self) -> None:
-        if self.population_size < 2:
+        if not isinstance(self.population_size, int) or self.population_size < 2:
             raise ValueError(
-                f"population_size must be >= 2, got {self.population_size}"
+                f"population_size must be an integer >= 2, got {self.population_size}"
             )
-        if self.max_iterations < 1:
+        if not isinstance(self.max_iterations, int) or self.max_iterations < 1:
             raise ValueError(
-                f"max_iterations must be >= 1, got {self.max_iterations}"
+                f"max_iterations must be an integer >= 1, got {self.max_iterations}"
             )
         if not math.isfinite(self.alpha) or self.alpha < 0.0:
             raise ValueError(f"alpha must be >= 0.0, got {self.alpha}")
@@ -79,14 +83,17 @@ class FireflyConfig:
             raise ValueError(f"beta0 must be >= 0.0, got {self.beta0}")
         if not math.isfinite(self.gamma) or self.gamma < 0.0:
             raise ValueError(f"gamma must be >= 0.0, got {self.gamma}")
-        if self.coord_min >= self.coord_max:
+        coord_span = self.coord_max - self.coord_min
+        if not math.isfinite(coord_span) or coord_span <= 0.0:
             raise ValueError(
-                f"coord_min ({self.coord_min}) must be strictly less than coord_max ({self.coord_max})"
+                f"Coordinates must have a positive finite span, got [{self.coord_min}, {self.coord_max}]"
             )
         if not math.isfinite(self.time_limit_sec) or self.time_limit_sec <= 0.0:
             raise ValueError(
                 f"time_limit_sec must be positive finite float, got {self.time_limit_sec}"
             )
+        if self.seed is not None and not isinstance(self.seed, int):
+            raise ValueError(f"seed must be an integer or None, got {self.seed!r}")
 
 
 def solve_firefly(
@@ -100,18 +107,97 @@ def solve_firefly(
         config: Hyperparameter configuration. If None, default FireflyConfig() is used.
 
     Returns:
-        SolutionResult: Standard outcome containing the best feasible solution found,
-            metrics (convergence history, iterations, etc.), and status
-            ("feasible", "optimal", "time_limit", "max_iter", "no_feasible_solution").
-
-    Raises:
-        NotImplementedError: Raised during the structure setup stage until TV3
-            implements the complete swarm optimization loop.
+        The best feasible solution evaluated, including the empty selection.
+        Status is "time_limit" or "max_iter". The convergence history records
+        the best value after each completed iteration. A result may include
+        an improvement found during an interrupted iteration.
     """
+    started_at = perf_counter()
     if config is None:
         config = FireflyConfig()
 
-    # Skeleton stub: enforces interface contract while waiting for TV3 implementation
-    raise NotImplementedError(
-        "Firefly Algorithm solver logic will be implemented by TV3 according to the theoretical specification."
+    deadline = started_at + config.time_limit_sec
+    seed = config.seed
+    # NumPy expects nonnegative entropy, so encode negative seeds as a sequence.
+    entropy = [abs(seed), 1] if seed is not None and seed < 0 else seed
+    rng = np.random.default_rng(entropy)
+
+    item_count = problem.num_items
+    best_bits = [0] * item_count
+    best_value = 0.0
+    best_weight = 0.0
+
+    def evaluate_position(position: NDArray[np.float64]) -> float | None:
+        nonlocal best_bits, best_value, best_weight
+
+        # The sigmoid is increasing and crosses 0.5 at zero.
+        bits = (position >= 0.0).astype(int).tolist()
+        value, weight, feasible = evaluate_binary_solution(problem, bits)
+        # Re-evaluate each repaired vector against the shared feasibility rule.
+        while not feasible:
+            if perf_counter() >= deadline:
+                return None
+            bits = repair_solution(problem, bits, strategy="density_asc")
+            value, weight, feasible = evaluate_binary_solution(problem, bits)
+
+        if value > best_value:
+            best_bits, best_value, best_weight = bits, value, weight
+        return value
+
+    positions: list[NDArray[np.float64]] = []
+    brightness: list[float] = []
+
+    def update_positions(alpha: float) -> bool:
+        for index in range(len(positions)):
+            for other, other_value in enumerate(brightness):
+                if perf_counter() >= deadline:
+                    return False
+                if other_value <= brightness[index]:
+                    continue
+
+                delta = positions[other] - positions[index]
+                attraction = config.beta0
+                if config.gamma > 0.0:
+                    squared_distance = float(np.dot(delta, delta)) / item_count
+                    attraction *= math.exp(-config.gamma * squared_distance)
+                noise = rng.uniform(-0.5, 0.5, size=item_count)
+                position = positions[index] + attraction * delta + alpha * noise
+                position = np.clip(position, config.coord_min, config.coord_max)
+                value = evaluate_position(position)
+                if value is None:
+                    return False
+                positions[index] = position
+                brightness[index] = value
+        return True
+
+    for _ in range(config.population_size):
+        if perf_counter() >= deadline:
+            break
+        position = rng.uniform(config.coord_min, config.coord_max, size=item_count)
+        value = evaluate_position(position)
+        if value is None:
+            break
+        positions.append(position)
+        brightness.append(value)
+
+    alpha = config.alpha
+    history: list[float] = []
+    if len(positions) == config.population_size:
+        for _ in range(config.max_iterations):
+            if not update_positions(alpha):
+                break
+            history.append(best_value)
+            alpha *= config.alpha_decay
+
+    finished_at = perf_counter()
+    return SolutionResult(
+        algorithm_name="firefly",
+        selected_indices=[index for index, bit in enumerate(best_bits) if bit == 1],
+        binary_vector=best_bits,
+        total_value=best_value,
+        total_weight=best_weight,
+        is_feasible=True,
+        execution_time_ms=(finished_at - started_at) * 1000.0,
+        status="time_limit" if finished_at >= deadline else "max_iter",
+        metrics={"iterations": len(history), "convergence_history": history},
     )
