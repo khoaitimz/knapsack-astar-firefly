@@ -11,6 +11,7 @@ This module provides:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from decimal import Decimal
 import csv
 import json
 import math
@@ -18,6 +19,7 @@ from pathlib import Path
 import random
 
 from core.knapsack import Item, KnapsackProblem
+from core.numerical import normalize_number
 
 
 def _is_finite_number(value: object) -> bool:
@@ -29,16 +31,8 @@ def _is_finite_number(value: object) -> bool:
 
 
 def _parse_number(value: object, field_name: str) -> float:
-    """Parse file fields and report malformed numbers consistently as ValueError."""
-    if isinstance(value, bool):
-        raise ValueError(f"{field_name} must be a finite number, got {value!r}")
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{field_name} must be a finite number, got {value!r}") from exc
-    if not math.isfinite(number):
-        raise ValueError(f"{field_name} must be a finite number, got {value!r}")
-    return number
+    """Use the same normalization contract as model constructors."""
+    return normalize_number(value, field_name)
 
 
 def validate_problem(problem: KnapsackProblem) -> tuple[bool, str]:
@@ -172,7 +166,7 @@ def load_dataset_json(file_path: str) -> KnapsackProblem:
         raise FileNotFoundError(f"JSON dataset file not found: {file_path}")
 
     with path.open("r", encoding="utf-8-sig") as f:
-        data = json.load(f)
+        data = json.load(f, parse_float=Decimal)
 
     if not isinstance(data, dict):
         raise ValueError("JSON root must be an object.")
@@ -209,6 +203,11 @@ def load_dataset_csv(file_path: str) -> KnapsackProblem:
     item_0,24.0,12.0
     item_1,13.0,7.0
 
+    Comment lines are only recognized before the header: a row whose first
+    cell starts with '#' (capacity metadata or ignored notes). After the
+    header, every row is data, including item IDs that start with '#'.
+    Quoted fields (commas, quotes, Unicode) follow the csv module.
+
     If capacity comment '# capacity: <value>' is omitted, capacity defaults to
     0.5 * sum(weights).
 
@@ -240,7 +239,7 @@ def load_dataset_csv(file_path: str) -> KnapsackProblem:
                 if not row or (len(row) == 1 and not row[0].strip()):
                     continue
                 first_cell = row[0].strip()
-                if first_cell.startswith("#"):
+                if not headers and first_cell.startswith("#"):
                     comment = ",".join(row).strip()[1:].strip()
                     label, separator, raw_capacity = comment.partition(":")
                     if label.strip().lower() == "capacity":

@@ -7,23 +7,53 @@
 ## 1. Mô hình dữ liệu chuẩn
 
 ### 1.1. Item (`core/knapsack.py`)
+
 Mỗi vật phẩm được biểu diễn bởi class `Item`:
+
 - `value: float` (hữu hạn, `>= 0.0`): Lợi ích thu được khi chọn vật phẩm.
 - `weight: float` (hữu hạn, `> 0.0`): Trọng lượng vật phẩm chiếm dụng trong ba lô.
-- `id: str` (tùy chọn): Định danh vật phẩm. Nếu để trống, tự động gán `"item_0"`, `"item_1"`...
-- `density: float = value / weight`: Tỷ số mật độ giá trị/trọng lượng.
+- `id: str` (tùy chọn): Định danh vật phẩm. `KnapsackProblem` gán `"item_0"`, `"item_1"`... cho ID rỗng hoặc chỉ có khoảng trắng.
+- `density: float = value / weight`: Tỷ số mật độ dạng float để hiển thị; có thể tràn/underflow.
+- `density_ratio: Fraction`: Tỷ số chính xác của các giá trị đầu vào, dùng để sắp thứ tự trong repair/A*/bound.
+
+`Item` là dataclass bất biến (`frozen=True`). Constructor chấp nhận số hữu hạn
+đúng miền, từ chối `bool` và không tự chuyển chuỗi thành số. Việc chuyển chuỗi
+số diễn ra ở loader. Hai vật phẩm cùng value/weight được xem là hai lựa chọn
+riêng theo vị trí; ID trùng nhau cũng được chấp nhận, chưa được kiểm tra duy nhất.
 
 ### 1.2. KnapsackProblem (`core/knapsack.py`)
+
 Biểu diễn bài toán 0/1 Knapsack:
+
 - `items: Sequence[Item]`: Tập hợp các vật phẩm khả dụng (`len >= 1`).
 - `capacity: float` (hữu hạn, `> 0.0`): Sức chứa tối đa của ba lô.
 - `name: str`: Tên bài toán (mặc định `"knapsack_01"`).
+
+Constructor sao chép danh sách vật phẩm thành tuple, giữ thứ tự đầu vào và
+không sửa `Item` gốc khi tự gán ID. `problem[i]`, `len(problem)` và
+`num_items` đọc tuple nội bộ. Bản thân `KnapsackProblem` vẫn có thể bị gán
+lại thuộc tính; `validate_problem` phát hiện sự lệch giữa `items` công khai
+và dữ liệu truy cập bằng chỉ số.
+
+`total_value` và `total_weight` cộng tất cả vật phẩm bằng `sum`. Hàm đánh giá
+nghiệm ở mục 5 dùng `math.fsum`; A* còn có tổng tích lũy riêng. Không nên giả
+định các cách cộng này luôn cho kết quả float giống nhau.
+
+| Đầu vào | Hành vi |
+| :--- | :--- |
+| Không có vật phẩm, weight ≤ 0, value < 0 hoặc capacity ≤ 0 | `ValueError` |
+| NaN, vô cực hoặc bool trong các trường số của model | `ValueError` |
+| Value bằng 0 | Hợp lệ |
+| Weight lớn hơn capacity | Dataset hợp lệ; nghiệm chọn vật phẩm đó không khả thi |
+| Không vật phẩm nào vừa | Vector toàn 0 vẫn khả thi |
+| Vật phẩm hoặc ID trùng | Giữ nguyên từng vị trí, chưa khử trùng |
 
 ---
 
 ## 2. Định dạng lưu trữ dữ liệu
 
 ### 2.1. Định dạng JSON (`assets/datasets/*.json`)
+
 ```json
 {
   "name": "sample_01",
@@ -38,6 +68,7 @@ Biểu diễn bài toán 0/1 Knapsack:
 ```
 
 ### 2.2. Định dạng CSV (`assets/datasets/*.csv`)
+
 ```csv
 # capacity: 20.0
 id,value,weight
@@ -50,10 +81,16 @@ item_d,15.0,8.0
 ---
 
 ## 3. Sinh dữ liệu nhân tạo (`core/dataset.py`)
+
 Hàm `generate_dataset(n_items, capacity_ratio, min_weight, max_weight, min_value, max_value, seed, name)`:
+
 - `n_items`: Số lượng vật phẩm.
 - `capacity_ratio`: Tỷ lệ sức chứa so với tổng trọng lượng (`0.0 < capacity_ratio <= 1.0`).
 - `seed`: Giúp tái lập tập dữ liệu đồng nhất giữa các lần chạy.
+
+Mặc định: `capacity_ratio=0.5`, weight trong `[1.0, 20.0]`, value trong
+`[1.0, 50.0]`, `seed=None`, `name="synthetic"`. Có thể sinh toàn bộ value
+bằng 0 bằng cách đặt `min_value=max_value=0.0`; weight vẫn phải dương.
 
 `n_items` phải là số nguyên dương; `seed` là số nguyên hoặc `None`. Các khoảng
 trọng lượng, giá trị và `capacity_ratio` phải hữu hạn; không chấp nhận `bool`.
@@ -79,6 +116,20 @@ hoặc nhỏ đến mức trở thành 0 trong kiểu `float`, hàm báo `ValueE
   từ chối `bool`, `null`, NaN và vô cực trong trường số. File thiếu báo
   `FileNotFoundError`; nội dung sai báo `ValueError`.
 
+JSON giữ `name` nếu được khai báo; CSV luôn lấy tên file không có đuôi làm
+`name` và bỏ khoảng trắng ở đầu/cuối ID. Comment và khai báo capacity chỉ được
+xử lý trước header; sau header, ID bắt đầu bằng `#` là dữ liệu bình thường.
+Round-trip các ID này, Unicode và trường được quote đã có regression test.
+
+### 4.1. Ghi dữ liệu
+
+`save_dataset_json(problem, file_path)` và `save_dataset_csv(problem, file_path)`
+tạo thư mục cha và ghi đè file cùng tên. JSON ghi `name`, `capacity`, `items`;
+CSV ghi dòng capacity và các cột `id,value,weight`, không lưu `name`.
+Hai saver hiện không gọi lại `validate_problem`, nên cần truyền bài toán hợp lệ.
+Đọc lại CSV có thể thay tên bài toán và chuẩn hóa khoảng trắng ID, nhưng giữ
+các dòng có ID bắt đầu bằng `#` sau header.
+
 ## 5. Đánh giá và sửa nghiệm (`core/evaluation.py`)
 
 ### 5.1. `evaluate_binary_solution(problem, binary_vector)`
@@ -95,6 +146,14 @@ vượt sức chứa vẫn được tính tổng và trả về `False`, không 
 
 Các tổng dùng `math.fsum` để hạn chế mất các số hạng nhỏ. Tổng vượt giới hạn
 biểu diễn của `float` trả về `inf`; tổng trọng lượng như vậy không khả thi.
+So sánh capacity không có epsilon: hai weight `0.1`, `0.2` với capacity
+`0.3` cho tổng float `0.30000000000000004` và bị đánh dấu không khả thi.
+Nếu chỉ tổng value tràn, evaluator có thể trả `(inf, weight, True)`.
+Hai solver chỉ nhận incumbent khi value/weight hữu hạn và khả thi; ứng viên
+có tổng không biểu diễn được không được lưu làm kết quả. Vì vậy bài toán có
+objective tràn không nằm trong phạm vi chứng nhận tối ưu thông thường, dù
+solver có thể trả một nghiệm hữu hạn. Không diễn giải `optimal` trong miền
+này là tối ưu của tổng thực vô hạn độ chính xác.
 
 ### 5.2. `repair_solution(problem, binary_vector, strategy="density_asc")`
 
@@ -102,7 +161,7 @@ Hàm trả về một `list[int]` mới và không thay đổi vector đầu và
 khả thi được giữ nguyên các bit. Với nghiệm vượt sức chứa, loại vật phẩm đang
 được chọn theo thứ tự:
 
-1. Mật độ `value / weight` thấp nhất trước.
+1. Mật độ chính xác `Fraction(value) / Fraction(weight)` thấp nhất trước.
 2. Cùng mật độ: trọng lượng lớn nhất trước.
 3. Cùng cả mật độ và trọng lượng: chỉ số ban đầu nhỏ nhất trước.
 
@@ -134,6 +193,14 @@ Kết quả **chưa bao gồm `current_value`**. A* dùng
 `current_value + compute_upper_bound(...)` để ước lượng giá trị toàn nghiệm.
 Không dùng ngưỡng dừng tuyệt đối cho sức chứa rất nhỏ vì có thể bỏ sót vật phẩm.
 
+Trong số học chính xác và với thứ tự mật độ đúng, relaxation phân số là cận
+trên của nghiệm nhị phân. Implementation hiện dùng tỷ lệ `Fraction`, trừ sức
+chứa/tích lũy gain bằng phân số và chuyển cận về float theo hướng lên. A* cũng
+cộng cận theo hướng lên, tính lại tổng từ mask bằng `math.fsum` và dùng sức
+chứa tìm kiếm nới hữu hạn; feasibility công bố vẫn theo capacity gốc.
+Các phản ví dụ audit và kiểm tra vét cạn nhỏ đã đạt; đây không phải chứng minh
+đúng đắn trên mọi đầu vào float. Xem [giới hạn](SUMMARY.md#4-giới-hạn-đã-xác-minh).
+
 Ví dụ với `assets/datasets/sample_01.json`:
 
 ```python
@@ -158,3 +225,17 @@ Các kiểm thử trong `tests/test_core.py` đối chiếu tổng của mọi t
 kiểm tra tính khả thi của nghiệm sửa và dùng vét cạn các tập con còn lại để
 kiểm chứng cận trên. Các bộ dữ liệu mẫu và nghiệm tối ưu tham khảo được mô tả
 tại [`assets/datasets/README.md`](../assets/datasets/README.md).
+
+## 7. Kết quả nghiệm (`SolutionResult`)
+
+Hai solver trả cùng các trường `algorithm_name`, `selected_indices`,
+`binary_vector`, `total_value`, `total_weight`, `is_feasible`,
+`execution_time_ms`, `status`, `metrics`. `binary_vector` phải là list bit
+nguyên 0/1; `selected_indices` là list chỉ số duy nhất khớp các bit được chọn,
+nhưng không bắt buộc được sắp xếp. Metrics mặc định là một dict mới cho mỗi
+kết quả. Các tổng và thời gian phải hữu hạn, không âm.
+
+Model kiểm tra cấu trúc, không giữ bài toán gốc để xác minh tổng, độ dài
+vector theo `num_items` hoặc capacity. Bên tiêu thụ cần đối chiếu lại bằng
+`evaluate_binary_solution`. Trạng thái và metrics thực tế của từng solver
+được ghi trong [interface](INTERFACE_CONTRACT.md#3-solver-trạng-thái-và-metrics).

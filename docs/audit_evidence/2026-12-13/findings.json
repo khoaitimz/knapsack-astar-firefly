@@ -1,0 +1,682 @@
+[
+  {
+    "id": "A01",
+    "title": "A* cắt mất nhánh tốt hơn và báo optimal sai",
+    "status": "FAIL",
+    "severity": "Critical",
+    "priority": "P0",
+    "locations": [
+      [
+        "algorithms/astar.py",
+        "solve_astar.consider_solution",
+        136,
+        "if value > best_value:"
+      ],
+      [
+        "algorithms/astar.py",
+        "solve_astar.enqueue_child",
+        242,
+        "child_upper = value + remaining_gain"
+      ],
+      [
+        "algorithms/astar.py",
+        "solve_astar.enqueue_child",
+        245,
+        "child_upper <= best_value"
+      ],
+      [
+        "algorithms/astar.py",
+        "solve_astar",
+        267,
+        "value=state.current_value + item.value"
+      ]
+    ],
+    "description": "Tổng value tuần tự làm mất số hạng nhỏ. Gate trước evaluator có thể bỏ qua candidate tốt hơn; cận child cũng có thể thấp hơn completion thực.",
+    "why": "Pruning chỉ đúng khi cận bao phủ mọi completion và incumbent được cập nhật theo cùng objective với evaluator. Code trộn tổng tuần tự với math.fsum.",
+    "impact": "Mất nghiệm tối ưu trong miền đầu vào hợp lệ nhưng vẫn trả status optimal; gap và kết luận thực nghiệm dựa vào nhãn này có thể sai.",
+    "proof": "Items (value, weight) = [(1e16,1), (0.9,1), (0.6,0.9), (0.6,0.9)], capacity=2.8. A* trả [1,1,0,0], value=10000000000000000; vét cạn bằng math.fsum đạt [1,0,1,1], value=10000000000000002. Trace: state mask=5, level=3 có child_upper=best=1e16 và bị cắt, trong khi completion đạt 1e16+2. Dùng bound rất rộng vẫn còn gate cập nhật incumbent gây sai.",
+    "fix": "Chốt một quy ước số học chung cho core và state; đánh giá candidate bằng objective chuẩn, không để tổng kém chính xác chặn evaluator. Tính tổng và cận bảo thủ có chứng minh, bao phủ cả quy tắc làm tròn feasibility của core. Không dùng epsilon cố định hoặc nới assertion để che sai lệch.",
+    "acceptance": "Phản ví dụ, dữ liệu nhiều thang độ lớn và randomized oracle đều khớp; mọi nhánh bị tỉa phải có cận an toàn theo objective đã công bố.",
+    "evidence": "astar_verification.json; additional_checks.json"
+  },
+  {
+    "id": "A02",
+    "title": "Density overflow/underflow làm fractional bound không còn là cận trên",
+    "status": "FAIL",
+    "severity": "Critical",
+    "priority": "P0",
+    "locations": [
+      [
+        "core/knapsack.py",
+        "Item.density",
+        68,
+        "return self.value / self.weight"
+      ],
+      [
+        "algorithms/astar.py",
+        "solve_astar",
+        108,
+        "key=lambda index: problem[index].density"
+      ],
+      [
+        "core/evaluation.py",
+        "compute_upper_bound",
+        179,
+        "problem[left].density < problem[right].density"
+      ],
+      [
+        "algorithms/astar.py",
+        "solve_astar",
+        215,
+        "if state.upper_bound <= best_value:"
+      ]
+    ],
+    "description": "Các tỷ lệ khác nhau về toán học cùng bị biểu diễn thành inf hoặc 0. Sort giữ thứ tự input khi hòa; kiểm tra thứ tự dùng lại cùng tỷ lệ nên không phát hiện.",
+    "why": "Greedy fractional knapsack chỉ cho bound tối ưu của relaxation khi thứ tự mật độ thực đúng. Tỷ lệ đã mất thông tin không đáp ứng giả thiết này.",
+    "impact": "Có thể cắt ngay root và trả optimal sai nhiều bậc độ lớn.",
+    "proof": "[(1e210,1e-100),(1e150,1e-210),(1e200,1e-200)], capacity=1e-200: mọi density thành inf; bound khoảng 1e110, A* trả optimal=1e150, oracle=1e200. Trường hợp underflow: [(1e-210,1e210),(1e-200,1e190),(1e-150,1e200)], capacity=1e200: trả 1e-200 thay vì 1e-150.",
+    "fix": "So sánh tỷ lệ bằng biểu diễn không mất miền giá trị, ví dụ cross-product số nguyên tùy ý từ as_integer_ratio, hoặc hệ số nguyên đã được định nghĩa trong schema. Dùng chung thứ tự này trong A*, bound và repair; kiểm tra rounding của bound độc lập với sort.",
+    "acceptance": "Cả hai phản ví dụ khớp oracle; thứ tự tỷ lệ khớp phép so sánh rational trên các số float hợp lệ.",
+    "evidence": "astar_verification.json; additional_checks.json"
+  },
+  {
+    "id": "A03",
+    "title": "Hàm upper bound có thể thấp hơn một completion khả thi",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P0",
+    "locations": [
+      [
+        "core/evaluation.py",
+        "compute_upper_bound",
+        195,
+        "rem_cap -= item.weight"
+      ],
+      [
+        "core/evaluation.py",
+        "compute_upper_bound",
+        201,
+        "gains.append((rem_cap / item.weight) * item.value)"
+      ],
+      [
+        "core/evaluation.py",
+        "compute_upper_bound",
+        204,
+        "return _sum_nonnegative(gains)"
+      ]
+    ],
+    "description": "Cộng/trừ và phép nhân phân số không được làm tròn theo hướng bảo thủ; dùng fsum cho gain chưa bù được sai số trước đó.",
+    "why": "Một upper bound nhỏ hơn giá trị của nghiệm khả thi vi phạm invariant cần cho branch-and-bound. Bù ulp vào capacity ở A* chưa chứng minh an toàn cho toàn bộ phép tính.",
+    "impact": "Có thể gây pruning sai khi incumbent nằm sát bound. Phản ví dụ helper dưới đây xác nhận invariant sai; riêng dataset đó greedy vẫn tìm đúng nên không suy diễn nó luôn làm solver trả sai.",
+    "proof": "Items [(4.4,1.2),(5.9,0.7),(4.3,1.9)], capacity=3.8: weight tổng math.fsum=3.8; value khả thi=14.600000000000001; compute_upper_bound trả 14.6.",
+    "fix": "Sửa cùng A01/A02: dùng số học chính xác hoặc khoảng cận và rounding ra ngoài có chứng minh theo quy ước core. Chỉ cộng một ulp hay một epsilon tùy ý không đủ bảo đảm tổng thể.",
+    "acceptance": "Property test: bound không thấp hơn bất cứ completion khả thi nào, gồm decimal boundary và dữ liệu nhiều thang độ lớn.",
+    "evidence": "Phản ví dụ tái chạy khi lập báo cáo; astar_verification.json ghi 4.200 bound số nguyên không vi phạm."
+  },
+  {
+    "id": "G01",
+    "title": "Đóng cửa sổ khi solver chạy làm tiến trình abort",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P0",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._start_worker",
+        379,
+        "self.worker = SolverWorker("
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._start_worker",
+        385,
+        "parent=self"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow",
+        137,
+        "class KnapsackMainWindow(QMainWindow):"
+      ]
+    ],
+    "description": "Worker có parent là cửa sổ; lớp không xử lý closeEvent để bảo vệ vòng đời thread khi cửa sổ hoặc ứng dụng bị hủy.",
+    "why": "QThread không được hủy khi phần run vẫn đang chạy. Đóng cửa sổ cuối kết thúc event loop và có thể hủy worker đang tính.",
+    "impact": "Crash ứng dụng, mất kết quả đang chạy.",
+    "proof": "Qt thật/offscreen: khởi động solver có trì hoãn có kiểm soát rồi đóng cửa sổ cuối. Tiến trình con exit 134, stderr: QThread: Destroyed while thread is still running. Kịch bản hủy QObject đang chạy cũng tái hiện cùng lỗi.",
+    "fix": "Dùng signal kết quả riêng và signal QThread.finished cho cleanup; chặn đóng hoặc trì hoãn hủy cho tới thread kết thúc. Nếu hỗ trợ cancel, solver phải kiểm tra yêu cầu dừng hợp tác. Không terminate thread và không wait dài chặn luồng GUI; quit/requestInterruption một mình không ngắt vòng tính Python.",
+    "acceptance": "Test đóng ứng dụng giữa A*, Firefly và compare trong subprocess: không abort, không treo, tài nguyên được giải phóng.",
+    "evidence": "integration_verification.json"
+  },
+  {
+    "id": "G02",
+    "title": "Race logic khi đổi dataset giữa lượt chạy",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P0",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.set_problem",
+        326,
+        "self.problem = problem"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._set_running",
+        394,
+        "self.run_btn.setEnabled(not running)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._render_results",
+        529,
+        "self._format_result(self._astar_result, self.problem)"
+      ]
+    ],
+    "description": "Chỉ nút Chạy bị khóa. Load/generate thay self.problem trong khi worker giữ problem cũ; callback gắn kết quả cũ với problem mới.",
+    "why": "Kết quả phải được đánh giá và hiển thị với đúng snapshot đầu vào của lượt chạy. Đây là race về trạng thái ứng dụng, không phải bằng chứng solver ghi đồng thời vào cùng một vùng nhớ.",
+    "impact": "Exception không được bắt trong callback, hoặc hiển thị vật phẩm/tổng theo sai dataset nếu cùng số vật phẩm.",
+    "proof": "Đang chạy bài 4 vật phẩm, sinh bài 1 vật phẩm rồi nhận kết quả cũ: ValueError: Binary vector length (4) must match problem items (1). Các nút load/generate vẫn enabled.",
+    "fix": "Khóa mọi thao tác thay input trong lúc chạy hoặc gắn job_id cùng snapshot bất biến vào kết quả; render theo job.problem và từ chối callback cũ. Guard mọi điểm vào, không chỉ nút GUI.",
+    "acceptance": "Thay dataset trước/sau khi signal đến không gây lỗi hoặc gắn nhầm kết quả; thêm ca hai dataset cùng độ dài.",
+    "evidence": "integration_verification.json"
+  },
+  {
+    "id": "G03",
+    "title": "GUI âm thầm thay capacity hợp lệ của dataset",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P0",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.init_ui",
+        191,
+        "self.capacity_spin.setRange(0.01, 1e9)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.init_ui",
+        192,
+        "self.capacity_spin.setDecimals(4)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.set_problem",
+        327,
+        "self.capacity_spin.setValue(float(problem.capacity))"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._problem_from_table",
+        438,
+        "capacity=float(self.capacity_spin.value())"
+      ]
+    ],
+    "description": "Nạp dữ liệu qua widget làm clamp hoặc làm tròn capacity; nút Chạy dựng lại bài toán từ giá trị đã đổi.",
+    "why": "Core nhận mọi capacity dương hữu hạn; UI phải bảo toàn dữ liệu hoặc báo không hỗ trợ, không lặng lẽ giải bài toán khác.",
+    "impact": "Nghiệm GUI có thể khác CLI/API dù cùng dataset đầu vào.",
+    "proof": "0.0001 chuyển thành 0.01; 1e12 thành 1e9; 0.123456789 thành 0.1235 khi đọc lại bằng _problem_from_table.",
+    "fix": "Dùng input số giữ được độ chính xác/miền được hỗ trợ hoặc giữ giá trị gốc tới khi người dùng sửa. Nếu không hiển thị được chính xác, báo validation rõ trước khi giải.",
+    "acceptance": "Round-trip qua GUI giữ nguyên capacity hoặc từ chối rõ ràng cho cả ba ca; nghiệm khớp API với cùng bài toán.",
+    "evidence": "integration_verification.json"
+  },
+  {
+    "id": "C01",
+    "title": "CSV bỏ mất vật phẩm có ID bắt đầu bằng #",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P0",
+    "locations": [
+      [
+        "core/dataset.py",
+        "load_dataset_csv",
+        243,
+        "if first_cell.startswith(\"#\"):"
+      ],
+      [
+        "core/dataset.py",
+        "load_dataset_csv",
+        254,
+        "continue"
+      ],
+      [
+        "core/dataset.py",
+        "save_dataset_csv",
+        311,
+        "writer.writerow([item.id, item.value, item.weight])"
+      ]
+    ],
+    "description": "Loader xem mọi row có ô đầu bắt đầu bằng # là comment, kể cả row dữ liệu hợp lệ mà saver vừa ghi.",
+    "why": "Item chấp nhận ID này và saver không mã hóa để phân biệt comment. Vòng save/load không bảo toàn vật phẩm.",
+    "impact": "Mất dữ liệu im lặng nếu còn row khác; nếu chỉ có một row thì báo No items found.",
+    "proof": "Ghi hai Item có ID #valid và normal; nạp lại chỉ còn normal. Ca một Item #valid_id báo ValueError.",
+    "fix": "Quy định grammar comment không nhập nhằng với row dữ liệu, kết hợp escape nếu cần; duy trì round-trip ID. Không sửa bằng cách xóa vật phẩm hoặc đổi ID âm thầm.",
+    "acceptance": "Save/load JSON và CSV giữ đủ vật phẩm với ID #, dấu phẩy, Unicode và khoảng trắng theo policy công bố.",
+    "evidence": "integration_verification.json và phép tái hiện CSV hỗn hợp khi lập báo cáo"
+  },
+  {
+    "id": "B01",
+    "title": "Benchmark gộp nhầm các bài toán trùng tên",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P1",
+    "locations": [
+      [
+        "experiments/benchmark.py",
+        "_group_records",
+        124,
+        "name = str(row[\"problem_name\"])"
+      ],
+      [
+        "experiments/benchmark.py",
+        "_group_records",
+        126,
+        "grouped.setdefault(name, {}).setdefault(algo, []).append(row)"
+      ],
+      [
+        "experiments/benchmark.py",
+        "summarize_benchmark",
+        140,
+        "astar = astar_rows[0]"
+      ]
+    ],
+    "description": "Chỉ dùng tên làm khóa, rồi lấy dòng A* đầu tiên để so sánh với mọi lượt FA đã gộp.",
+    "why": "Tên mặc định synthetic hoặc tên hiển thị không định danh duy nhất nội dung dataset.",
+    "impact": "Mean, std, số lượt và gap sai; hai bài toán có thể biến thành một dòng summary.",
+    "proof": "sample_01 và sample_02 cùng đặt tên same_name: có 2 bài toán nhưng 1 summary, gap=-229.48717948717947%.",
+    "fix": "Thêm problem_id hoặc fingerprint nội dung/capacity/thứ tự vật phẩm vào records; nhóm bằng ID và giữ name chỉ để hiển thị. Quy định rõ cách tổng hợp nhiều lượt A*.",
+    "acceptance": "Hai dataset trùng tên vẫn có hai nhóm đúng; cùng dataset lặp lại được tổng hợp theo policy rõ ràng.",
+    "evidence": "integration_verification.json; benchmark_verification.json"
+  },
+  {
+    "id": "B02",
+    "title": "Benchmark tin tổng và feasibility chưa được kiểm chứng",
+    "status": "FAIL",
+    "severity": "High",
+    "priority": "P1",
+    "locations": [
+      [
+        "experiments/benchmark.py",
+        "run_benchmark",
+        66,
+        "\"total_value\": astar_res.total_value"
+      ],
+      [
+        "experiments/benchmark.py",
+        "run_benchmark",
+        103,
+        "\"total_value\": fa_res.total_value"
+      ],
+      [
+        "experiments/benchmark.py",
+        "summarize_benchmark",
+        142,
+        "fa_values = [float(r[\"total_value\"]) for r in fa_rows]"
+      ],
+      [
+        "experiments/benchmark.py",
+        "summarize_benchmark",
+        149,
+        "if astar[\"status\"] == \"optimal\" and astar_value > 0.0:"
+      ]
+    ],
+    "description": "Không đối chiếu vector với core, không lọc nghiệm không khả thi trước thống kê/gap. Chỉ status và value dương được dùng để nhận reference.",
+    "why": "SolutionResult kiểm tra cấu trúc, không thể xác minh tổng/capacity. Một reference mang nhãn optimal nhưng không khả thi không được dùng làm chuẩn.",
+    "impact": "Nhận số liệu sai và tính gap như hợp lệ. Lỗi A* A01/A02 còn cho thấy nhãn optimal chưa đủ chứng nhận.",
+    "proof": "Fixture hợp lệ về cấu trúc báo value=999 cho vector thực đạt 39 vẫn được benchmark ghi nhận. Fixture is_feasible=False, status=optimal vẫn có gap_available=True. Đây là kiểm thử lỗi tại ranh giới bằng fixture, không khẳng định 308 bản ghi đang lưu đều sai.",
+    "fix": "Tạo validate_solution_result(problem,result), kiểm tra vector/chỉ số/tổng/feasibility trước ghi nhận. Chỉ thống kê các lượt hợp lệ; reference phải khả thi và có chứng nhận phù hợp. Sửa A* trước khi dựa vào status optimal.",
+    "acceptance": "Fixture sai bị từ chối/ghi lỗi rõ; không đi vào mean/std/gap. Vector và cấu hình đủ để audit lại được lưu cùng records.",
+    "evidence": "integration_verification.json; benchmark_verification.json"
+  },
+  {
+    "id": "A04",
+    "title": "Nới search_capacity có thể gây overflow",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "algorithms/astar.py",
+        "solve_astar",
+        100,
+        "search_capacity = capacity + n_items * math.ulp(capacity)"
+      ],
+      [
+        "core/evaluation.py",
+        "compute_upper_bound",
+        159,
+        "if not valid_capacity:"
+      ]
+    ],
+    "description": "Capacity dương hữu hạn có thể thành inf sau khi cộng margin ulp.",
+    "why": "Model chấp nhận đầu vào nhưng phép biến đổi nội bộ đẩy nó khỏi miền mà helper chấp nhận.",
+    "impact": "Solver không trả kết quả cho một số đầu vào hợp lệ, dù bài toán rất đơn giản.",
+    "proof": "Một Item(1,1), capacity=sys.float_info.max: solve_astar báo ValueError: remaining_capacity must be a finite number.",
+    "fix": "Tính margin có kiểm soát overflow và chứng minh nó bao phủ sai số feasibility. Nếu cần giới hạn miền số, kiểm tra sớm và công bố nhất quán trong model/API.",
+    "acceptance": "Ca capacity hữu hạn lớn nhất có hành vi được định nghĩa, không lỗi từ biến đổi trung gian.",
+    "evidence": "Tái hiện trong phiên A* audit; giới hạn đã ghi ở SUMMARY.md"
+  },
+  {
+    "id": "C02",
+    "title": "Hợp đồng về tổng value tràn số không thống nhất",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "core/evaluation.py",
+        "_sum_nonnegative",
+        22,
+        "except OverflowError:"
+      ],
+      [
+        "core/evaluation.py",
+        "_sum_nonnegative",
+        23,
+        "return math.inf"
+      ],
+      [
+        "core/knapsack.py",
+        "SolutionResult.__post_init__",
+        164,
+        "_validate_number(self.total_value, \"total_value\")"
+      ],
+      [
+        "algorithms/firefly.py",
+        "solve_firefly",
+        193,
+        "return SolutionResult("
+      ]
+    ],
+    "description": "Từng value hữu hạn được model chấp nhận; evaluator cho phép tổng inf, nhưng result bắt tổng hữu hạn.",
+    "why": "Thiếu policy xuyên suốt cho dữ liệu vượt miền biểu diễn của objective.",
+    "impact": "Cả A* và Firefly có thể tính xong rồi ném ValueError thay vì trả kết quả theo policy đã công bố.",
+    "proof": "Hai Item(1e308,1), capacity=2; evaluator([1,1])=(inf,2,True). Cả hai solver báo total_value must be a non-negative finite number, got inf.",
+    "fix": "Chọn policy: từ chối sớm tổng objective không biểu diễn được, hoặc dùng biểu diễn rộng/chính xác cùng thay đổi interface có kiểm soát. Không chỉ cho inf đi qua result mà vẫn gọi nó là số liệu benchmark hợp lệ.",
+    "acceptance": "Model, evaluator, solver, result và export cùng một policy; test cả tràn weight lẫn tràn value.",
+    "evidence": "firefly_verification.json; các phép kiểm tra core trong phiên"
+  },
+  {
+    "id": "F01",
+    "title": "Tính bình phương distance trước gamma gây sai attractiveness",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "algorithms/firefly.py",
+        "solve_firefly.update_positions",
+        161,
+        "squared_distance = float(np.dot(delta, delta)) / item_count"
+      ],
+      [
+        "algorithms/firefly.py",
+        "solve_firefly.update_positions",
+        162,
+        "attraction *= math.exp(-config.gamma * squared_distance)"
+      ]
+    ],
+    "description": "Với tọa độ cực lớn, dot overflow trước khi nhân gamma rất nhỏ, trong khi tích gamma*r² thực vẫn hữu hạn.",
+    "why": "Không phải chỉ thiếu optimum của một heuristic: giá trị di chuyển không còn khớp công thức chính thuật toán đã khai báo.",
+    "impact": "Attractiveness thành 0 sai; có thể bỏ lỡ cải thiện mà bước di chuyển đã định nghĩa phải tạo ra. Phản ví dụ dùng miền config cực trị, không phải miền tọa độ mặc định.",
+    "proof": "P=2,I=1,alpha=0,beta0=1,gamma=2e-310, miền [-1e155,1e155], hai vị trí [-1e154,5e154] và [5e154,-1e154]. Tính độ chính xác cao cho gamma*r²≈0.72 và beta≈0.48675225596; code tính beta=0. Với hai Item(1,1), Item(2,1), C=2, bước đúng tạo [1,1] value=3, code giữ best=2.",
+    "fix": "Dùng norm/biểu thức có scale để tính tích gamma*r² ổn định, hoặc giới hạn miền config với validation rõ. Chứng minh biến đổi tương đương công thức rồi kiểm thử; không tự đổi luật di chuyển.",
+    "acceptance": "Đối chiếu với Decimal/high-precision cho cấu hình cực trị và với công thức hiện tại cho miền mặc định; giữ feasibility và reproducibility.",
+    "evidence": "firefly_verification.json"
+  },
+  {
+    "id": "I01",
+    "title": "Validation kiểu và exception không đồng nhất",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "algorithms/astar.py",
+        "solve_astar",
+        81,
+        "math.isfinite(time_limit_sec)"
+      ],
+      [
+        "algorithms/astar.py",
+        "solve_astar",
+        95,
+        "n_items = problem.num_items"
+      ],
+      [
+        "algorithms/firefly.py",
+        "FireflyConfig.__post_init__",
+        72,
+        "isinstance(self.max_iterations, int)"
+      ],
+      [
+        "algorithms/firefly.py",
+        "FireflyConfig.__post_init__",
+        95,
+        "isinstance(self.seed, int)"
+      ],
+      [
+        "experiments/benchmark.py",
+        "run_benchmark",
+        45,
+        "if fa_runs < 1:"
+      ]
+    ],
+    "description": "Bool bị nhận như int ở một số tham số; None/config/chuỗi sai kiểu có thể thoát dưới AttributeError hoặc TypeError thay vì validation error.",
+    "why": "Caller không có một hợp đồng lỗi ổn định. CLI chỉ bắt ValueError/OSError; tham số chương trình sai có thể vượt qua kiểm tra hoặc gây lỗi ngoài đường xử lý dự kiến.",
+    "impact": "Cấu hình không như ý hoặc dừng API/benchmark khó chẩn đoán.",
+    "proof": "A* chấp nhận time_limit_sec=True; Firefly nhận max_iterations=True, seed=True. solve_astar(None)/solve_firefly(None) gây AttributeError; config={} gây AttributeError. fa_runs=True chạy 1 lượt, fa_runs=1.5 gây TypeError.",
+    "fix": "Dùng validator dùng chung cho finite number/int loại bool; validate problem/config tại ranh giới API; chuẩn hóa lỗi thành ValueError có tên trường mà vẫn giữ nguyên nhân.",
+    "acceptance": "Ma trận bool/None/str/float/int/NaN/Inf được kiểm tra nhất quán; vẫn chấp nhận mọi giá trị đúng kiểu đã công bố.",
+    "evidence": "firefly_verification.json; benchmark_verification.json; integration_verification.json"
+  },
+  {
+    "id": "G04",
+    "title": "Public API cho phép khởi động worker chồng nhau",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.run_solver",
+        335,
+        "self._start_worker(algorithm)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._start_worker",
+        379,
+        "self.worker = SolverWorker("
+      ]
+    ],
+    "description": "Không kiểm tra worker.isRunning trước khi thay tham chiếu và tạo worker mới.",
+    "why": "Khóa nút Chạy không bảo vệ các caller chương trình hoặc callback đã xếp hàng.",
+    "impact": "Hai kết quả có thể ghi đè nhau theo thời điểm hoàn tất; khó quản lý đóng/cancel.",
+    "proof": "Gọi run_solver hai lần khi solver thứ nhất đang chờ: có hai QThread khác nhau cùng chạy và hai child worker.",
+    "fix": "Guard tại _start_worker, quản lý một active job hoặc thiết kế hàng đợi/job ID rõ ràng.",
+    "acceptance": "Gọi liên tiếp qua API chỉ tạo một job hoặc xếp hàng có định danh; callback cũ không thay kết quả job mới.",
+    "evidence": "integration_verification.json"
+  },
+  {
+    "id": "G05",
+    "title": "Worker hoàn tất tích lũy theo số lượt chạy",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._start_worker",
+        385,
+        "parent=self"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._start_worker",
+        387,
+        "self.worker.finished.connect(self.on_solver_finished)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.on_solver_finished",
+        337,
+        "def on_solver_finished(self, result: SolutionResult) -> None:"
+      ]
+    ],
+    "description": "Không có cleanup khi native thread kết thúc. Parent giữ QObject cùng problem/config của mỗi lượt cho tới khi cửa sổ bị hủy.",
+    "why": "Đổi self.worker không xóa các child cũ còn được parent sở hữu.",
+    "impact": "Bộ nhớ tăng theo lượt dùng, đặc biệt với dataset lớn. Đây là retention trong vòng đời cửa sổ, không phải bằng chứng bộ nhớ không bao giờ được giải phóng sau khi đóng.",
+    "proof": "5 lượt A* liên tiếp đã hoàn tất nhưng findChildren(SolverWorker) vẫn trả 5.",
+    "fix": "Tách result_ready khỏi QThread.finished, nối cleanup/deleteLater sau khi thread dừng và giải phóng tham chiếu job an toàn.",
+    "acceptance": "Sau nhiều lượt, số QObject worker còn sống trở về mức ổn định; kết quả đang hiển thị vẫn tồn tại độc lập.",
+    "evidence": "integration_verification.json"
+  },
+  {
+    "id": "G06",
+    "title": "GUI gọi chênh lệch với nghiệm chưa chứng minh là optimality gap",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._render_results",
+        532,
+        "if self._astar_result.total_value > 0:"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._render_results",
+        539,
+        "optimality_gap % (so với A*)"
+      ]
+    ],
+    "description": "Chỉ kiểm tra A* value dương, không kiểm tra status optimal khi hiển thị nhãn gap.",
+    "why": "Nghiệm best-so-far sau timeout/node limit không phải reference tối ưu đã chứng minh.",
+    "impact": "Người dùng có thể hiểu nhầm chênh lệch là độ lệch tối ưu; GUI khác điều kiện benchmark.",
+    "proof": "Đường code tính gap cho mọi kết quả A* dương. Trên bài sample, giới hạn 1 node trả 38 và max_expanded, trong khi nghiệm 39 có thể được FA tìm thấy; nhãn optimality_gap vẫn được tạo.",
+    "fix": "Dùng chung hàm tính gap đã kiểm chứng với benchmark; nếu thiếu reference, hiển thị unavailable hoặc ghi rõ chênh lệch so với best-so-far.",
+    "acceptance": "Test GUI có reference optimal, time_limit, max_expanded và optimum 0; nhãn luôn đúng nghĩa.",
+    "evidence": "integration_verification.json; astar_verification.json cho mẫu giới hạn nút"
+  },
+  {
+    "id": "T01",
+    "title": "Test timeout Firefly phụ thuộc hành vi repair cũ",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P1",
+    "locations": [
+      [
+        "tests/test_firefly.py",
+        "TestFireflyInterface.test_time_limit_stops_repeated_repair",
+        231,
+        "side_effect=[0.0, 0.0, 0.0, 1.0, 1.0]"
+      ],
+      [
+        "tests/test_firefly.py",
+        "TestFireflyInterface.test_time_limit_stops_repeated_repair",
+        235,
+        "self.assertEqual(result.binary_vector, [0, 0, 0])"
+      ]
+    ],
+    "description": "Expected yêu cầu nghiệm rỗng dù repair hiện đã trả nghiệm hợp lệ trước deadline giả lập.",
+    "why": "Solver phải giữ best-so-far khả thi đã đánh giá; việc bỏ nghiệm này để thỏa test sẽ làm sai hợp đồng solver.",
+    "impact": "Bộ test đỏ và ca test không còn kiểm tra đúng tình huống repeated repair như tên gọi.",
+    "proof": "Trace clock: start=0; init=0; kiểm tra trước repair=0; repair [1,1,1] -> [0,1,0], value=1 khả thi; lần clock tiếp theo=1 vượt limit .5. Solver trả đúng time_limit, best=[0,1,0].",
+    "fix": "Thiết kế lại fixture/đồng hồ theo sự kiện để thật sự hết giờ trước repair, và tách test giữ nghiệm repair thành công. Nếu kiểm tra vòng phòng vệ khi repair không tiến triển, ghi rõ dùng stub bất thường. Không chỉ đổi assertion hoặc sửa thuật toán để làm test pass.",
+    "acceptance": "Hai tình huống timeout và bảo toàn incumbent được kiểm tra độc lập, không dựa số lần gọi clock ngầm; toàn bộ suite xanh sau sửa đúng nghĩa.",
+    "evidence": "pytest.log; firefly_verification.json"
+  },
+  {
+    "id": "B03",
+    "title": "Biểu đồ biến gap không khả dụng thành 0%",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P2",
+    "locations": [
+      [
+        "experiments/benchmark.py",
+        "_save_plots",
+        195,
+        "gaps.append(statistics.fmean(usable) if usable else 0.0)"
+      ]
+    ],
+    "description": "Nếu tất cả reference của một n đều không khả dụng, đường gap vẫn có điểm 0.",
+    "why": "Thiếu dữ liệu không có nghĩa là FA đạt optimum.",
+    "impact": "Biểu đồ có thể thể hiện chất lượng hoàn hảo ở nhóm chưa chứng minh được optimum. Bốn PNG snapshot hiện tại chưa gặp nhánh này vì mỗi n có ít nhất 3 reference.",
+    "proof": "Đưa summary có gap_available=False vào _save_plots và ghi lại series: y=[0.0].",
+    "fix": "Dùng giá trị thiếu hoặc bỏ điểm, kèm số reference hợp lệ/chú thích; giữ sentinel của dữ liệu tách khỏi giá trị vẽ.",
+    "acceptance": "Nhóm không có reference không tạo điểm gap 0; các điểm có reference vẫn khớp summary.",
+    "evidence": "benchmark_verification.json"
+  },
+  {
+    "id": "B04",
+    "title": "Export rỗng để lại summary CSV và PNG cũ",
+    "status": "FAIL",
+    "severity": "Medium",
+    "priority": "P2",
+    "locations": [
+      [
+        "experiments/benchmark.py",
+        "export_benchmark_results",
+        287,
+        "if summaries:"
+      ],
+      [
+        "experiments/benchmark.py",
+        "_save_plots",
+        181,
+        "if not summaries:"
+      ],
+      [
+        "experiments/benchmark.py",
+        "export_benchmark_results",
+        299,
+        "\"summary_csv_path\": str(summary_csv)"
+      ]
+    ],
+    "description": "Chỉ ghi summary CSV khi có summary, và không dọn PNG nếu không có dữ liệu để vẽ.",
+    "why": "Bộ file export phải đại diện cùng một lượt; code trả đường dẫn có thể cũ hoặc chưa tồn tại.",
+    "impact": "CSV/PNG trái với JSON rỗng; người đọc có thể dùng nhầm kết quả lượt trước.",
+    "proof": "Export một bộ hợp lệ rồi export [] cùng thư mục: records/summary JSON đều [], nhưng summary CSV còn 2 dòng và 4 PNG cũ còn nguyên.",
+    "fix": "Ghi file rỗng/header đúng schema và xóa riêng các output đã quản lý khi không áp dụng, hoặc dùng thư mục mỗi lượt và manifest/ghi atomic.",
+    "acceptance": "Export rỗng vào thư mục mới/cũ đều có bundle nhất quán; không xóa file ngoài phạm vi output của benchmark.",
+    "evidence": "benchmark_verification.json"
+  },
+  {
+    "id": "G07",
+    "title": "Nút Thêm dòng nhận bool làm ID vật phẩm",
+    "status": "FAIL",
+    "severity": "Low",
+    "priority": "P2",
+    "locations": [
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow.init_ui",
+        184,
+        "add_btn.clicked.connect(self._add_item_row)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._add_item_row",
+        410,
+        "def _add_item_row(self, item_id: str = \"\", value: float = 1.0, weight: float = 1.0)"
+      ],
+      [
+        "gui/main_window.py",
+        "KnapsackMainWindow._add_item_row",
+        413,
+        "QTableWidgetItem(str(item_id))"
+      ]
+    ],
+    "description": "Signal clicked(bool) được truyền vào đối số item_id.",
+    "why": "Giá trị của signal điều khiển không phải dữ liệu ID người dùng nhập hoặc ID rỗng để core tự gán.",
+    "impact": "Dòng mới mang ID chuỗi False; nhiều lần bấm tạo ID trùng, gây nhầm khi hiển thị.",
+    "proof": "Qt thật: bấm QPushButton Thêm dòng, ô ID của row mới bằng \"False\".",
+    "fix": "Nối qua slot/lambda bỏ đối số checked rồi gọi _add_item_row() với mặc định.",
+    "acceptance": "Bấm nút tạo ID rỗng hoặc ID tự sinh đúng quy ước; thêm nhiều row không lấy bool làm dữ liệu.",
+    "evidence": "integration_verification.json"
+  }
+]

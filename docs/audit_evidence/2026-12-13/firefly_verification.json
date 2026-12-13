@@ -1,0 +1,214 @@
+{
+  "commit": "78164e0",
+  "random_audit": {
+    "cases": 300,
+    "valid_results": 300,
+    "best_so_far_preserved": 300,
+    "reproducible": 300,
+    "monotone_history": 300,
+    "complete_histories": 300,
+    "evaluations": 38449,
+    "python_global_rng_unchanged": true,
+    "numpy_global_rng_unchanged": true
+  },
+  "edge_cases": [
+    {
+      "case": "all_overweight",
+      "bits": [
+        0,
+        0
+      ],
+      "value": 0.0,
+      "weight": 0.0,
+      "status": "max_iter"
+    },
+    {
+      "case": "all_fit",
+      "bits": [
+        1,
+        1,
+        1
+      ],
+      "value": 6.0,
+      "weight": 6.0,
+      "status": "max_iter"
+    },
+    {
+      "case": "tiny_capacity",
+      "bits": [
+        1,
+        0
+      ],
+      "value": 1.0,
+      "weight": 1e-300,
+      "status": "max_iter"
+    },
+    {
+      "case": "minimum_positive_capacity",
+      "bits": [
+        1,
+        0
+      ],
+      "value": 1.0,
+      "weight": 5e-324,
+      "status": "max_iter"
+    },
+    {
+      "case": "maximum_finite_capacity",
+      "bits": [
+        1,
+        1
+      ],
+      "value": 3.0,
+      "weight": 3.0,
+      "status": "max_iter"
+    },
+    {
+      "case": "equal_values",
+      "bits": [
+        1,
+        1,
+        0
+      ],
+      "value": 10.0,
+      "weight": 2.0,
+      "status": "max_iter"
+    },
+    {
+      "case": "mixed_magnitudes",
+      "bits": [
+        1,
+        0,
+        1
+      ],
+      "value": 1e+200,
+      "weight": 1.0,
+      "status": "max_iter"
+    },
+    {
+      "case": "overflowing_weight_sum",
+      "bits": [
+        0,
+        1
+      ],
+      "value": 2.0,
+      "weight": 1e+308,
+      "status": "max_iter"
+    },
+    {
+      "case": "empty_items",
+      "exception": "ValueError",
+      "message": "KnapsackProblem must contain a non-empty sequence of Items.",
+      "at": "KnapsackProblem constructor"
+    }
+  ],
+  "repair_subsets_verified": 5918,
+  "movement_formula_checks": {
+    "movements": 10,
+    "iteration_alphas": [
+      0.7,
+      0.5599999999999999,
+      0.44799999999999995,
+      0.3584,
+      0.28672000000000003,
+      0.22937600000000002
+    ]
+  },
+  "equal_brightness_plateau": {
+    "value": 1.0,
+    "known_optimum": 2.0,
+    "completed_iterations": 5,
+    "movements": 0
+  },
+  "exceptions_and_validation": [
+    {
+      "case": "None problem",
+      "exception": "AttributeError",
+      "message": "'NoneType' object has no attribute 'num_items'"
+    },
+    {
+      "case": "invalid config type",
+      "exception": "AttributeError",
+      "message": "'dict' object has no attribute 'time_limit_sec'"
+    },
+    {
+      "case": "max_iterations=True",
+      "returned": {
+        "bits": [
+          1
+        ],
+        "value": 1.0,
+        "status": "max_iter",
+        "metrics": {
+          "iterations": 1,
+          "convergence_history": [
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "case": "seed=True",
+      "returned": {
+        "bits": [
+          1
+        ],
+        "value": 1.0,
+        "status": "max_iter",
+        "metrics": {
+          "iterations": 1,
+          "convergence_history": [
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "case": "overflowing total objective",
+      "exception": "ValueError",
+      "message": "total_value must be a non-negative finite number, got inf"
+    }
+  ],
+  "numerical_movement_counterexample": {
+    "items": [
+      [
+        1.0,
+        1.0
+      ],
+      [
+        2.0,
+        1.0
+      ]
+    ],
+    "capacity": 2.0,
+    "initial_positions": [
+      [
+        -1e+154,
+        5e+154
+      ],
+      [
+        5e+154,
+        -1e+154
+      ]
+    ],
+    "config": {
+      "population_size": 2,
+      "max_iterations": 1,
+      "alpha": 0.0,
+      "beta0": 1.0,
+      "gamma": 2e-310,
+      "coord_min": -1e+155,
+      "coord_max": 1e+155
+    },
+    "expected_attraction": 0.4867522559599727,
+    "actual_attraction": 0.0,
+    "expected_best_value": 3.0,
+    "actual_best_value": 2.0,
+    "cause": "float(np.dot(delta,delta)) overflows to infinity before multiplication by gamma"
+  },
+  "existing_unit_tests": {
+    "passed": 27,
+    "failed": 1,
+    "failed_test": "test_time_limit_stops_repeated_repair"
+  }
+}

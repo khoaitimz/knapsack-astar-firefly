@@ -114,9 +114,9 @@ class TestBenchmarkPipeline(unittest.TestCase):
             self.assertTrue(Path(paths["json_path"]).exists())
             self.assertGreater(Path(paths["csv_path"]).stat().st_size, 0)
             self.assertGreater(Path(paths["json_path"]).stat().st_size, 0)
-            self.assertTrue(Path(tmpdir, "runtime_vs_n.png").exists())
-            self.assertTrue(Path(tmpdir, "quality_vs_n.png").exists())
-            self.assertTrue(Path(tmpdir, "optimality_gap_vs_n.png").exists())
+            self.assertTrue(Path(paths["plot_dir"], "runtime_vs_n.png").exists())
+            self.assertTrue(Path(paths["plot_dir"], "quality_vs_n.png").exists())
+            self.assertTrue(Path(paths["plot_dir"], "optimality_gap_vs_n.png").exists())
 
     def test_generated_small_suite_benchmark(self) -> None:
         problems = [
@@ -142,6 +142,97 @@ class TestBenchmarkPipeline(unittest.TestCase):
             run_benchmark(problems=[])
         with self.assertRaises(ValueError):
             run_benchmark(problems=[self.problem], fa_runs=0)
+
+    def test_invalid_benchmark_types_raise_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            run_benchmark(problems=[self.problem], fa_runs=True)
+        with self.assertRaises(ValueError):
+            run_benchmark(problems=[self.problem], fa_runs=1.5)
+        with self.assertRaises(ValueError):
+            run_benchmark(problems=[None])
+        with self.assertRaises(ValueError):
+            run_benchmark(problems=[self.problem], firefly_config={})
+        with self.assertRaises(ValueError):
+            run_benchmark(problems=[self.problem], astar_time_limit_sec=True)
+
+
+class TestGuiOptimalityGapLabel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _result(self, *, algorithm: str, value: float, status: str) -> SolutionResult:
+        return SolutionResult(
+            algorithm_name=algorithm,
+            selected_indices=[0],
+            binary_vector=[1, 0],
+            total_value=value,
+            total_weight=5.0,
+            is_feasible=True,
+            execution_time_ms=1.0,
+            status=status,
+        )
+
+    def _render(self, astar: SolutionResult | None, firefly: SolutionResult | None) -> str:
+        window = KnapsackMainWindow()
+        window.problem = KnapsackProblem(
+            [Item(10.0, 5.0), Item(20.0, 8.0)], capacity=10.0
+        )
+        window._astar_result = astar
+        window._firefly_result = firefly
+        window._render_results()
+        text = window.result_text.toPlainText()
+        window.close()
+        return text
+
+    def test_gap_when_astar_is_proven_optimal(self) -> None:
+        text = self._render(
+            self._result(algorithm="astar", value=40.0, status="optimal"),
+            self._result(algorithm="firefly", value=30.0, status="max_iter"),
+        )
+        self.assertIn("optimality_gap % (A* đã chứng minh optimal): 25.0000", text)
+        self.assertNotIn("không phải optimality gap", text)
+        self.assertNotIn("chưa có dữ liệu", text)
+
+    def test_max_expanded_is_best_known_not_optimality_gap(self) -> None:
+        text = self._render(
+            self._result(algorithm="astar", value=38.0, status="max_expanded"),
+            self._result(algorithm="firefly", value=39.0, status="max_iter"),
+        )
+        self.assertIn("optimality_gap: không áp dụng", text)
+        self.assertIn("chưa chứng minh optimal", text)
+        self.assertIn("chênh lệch so với best-known hiện tại %", text)
+        self.assertNotIn("optimality_gap % (A* đã chứng minh optimal)", text)
+        self.assertNotRegex(text, r"optimality_gap.*\b0(\.0+)?\s*%")
+
+    def test_time_limit_is_best_known_not_optimality_gap(self) -> None:
+        text = self._render(
+            self._result(algorithm="astar", value=38.0, status="time_limit"),
+            self._result(algorithm="firefly", value=19.0, status="time_limit"),
+        )
+        self.assertIn("A* status=time_limit", text)
+        self.assertIn("không phải optimality gap", text)
+        self.assertNotIn("đã chứng minh optimal", text)
+
+    def test_zero_optimal_value_is_missing_data_not_zero_percent(self) -> None:
+        text = self._render(
+            self._result(algorithm="astar", value=0.0, status="optimal"),
+            self._result(algorithm="firefly", value=0.0, status="max_iter"),
+        )
+        self.assertIn("chưa có dữ liệu để tính", text)
+        self.assertNotIn("optimality_gap % (A* đã chứng minh optimal)", text)
+        self.assertNotIn("0.0000", text)
+
+    def test_single_solver_has_no_gap_data(self) -> None:
+        text = self._render(
+            self._result(algorithm="astar", value=39.0, status="optimal"),
+            None,
+        )
+        self.assertIn("chưa có dữ liệu để tính", text)
+        self.assertIn("cần cả A*", text)
 
 
 if __name__ == "__main__":
