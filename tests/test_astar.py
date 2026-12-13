@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import unittest
 import itertools
+import math
 import random
+import sys
 from unittest.mock import patch
 
-from algorithms.astar import solve_astar
-from core.evaluation import compute_upper_bound, evaluate_binary_solution
+from algorithms.astar import solve_astar, _fractional_gain
+from core.evaluation import compute_upper_bound, evaluate_binary_solution, evaluate_binary_solution_exact
 from core.knapsack import Item, KnapsackProblem, SolutionResult
 
 
@@ -29,12 +31,31 @@ class TestAStarInterface(unittest.TestCase):
         )
 
     def test_invalid_parameters_raise_value_error(self) -> None:
-        for time_limit in (0.0, -1.0, float("nan"), float("inf")):
+        for time_limit in (0.0, -1.0, float("nan"), float("inf"), True, None, "1"):
             with self.subTest(time_limit=time_limit), self.assertRaises(ValueError):
                 solve_astar(self.problem, time_limit_sec=time_limit)
         for node_limit in (0, -1, 1.5, float("nan"), float("inf"), True, "10", None):
             with self.subTest(node_limit=node_limit), self.assertRaises(ValueError):
                 solve_astar(self.problem, max_expanded_nodes=node_limit)
+        for problem in (None, {}, "problem"):
+            with self.subTest(problem=problem), self.assertRaises(ValueError):
+                solve_astar(problem)
+
+    def test_value_overflow_preserves_feasible_exact_optimum(self) -> None:
+        # v2 deliberately replaces the legacy finite-only incumbent policy.
+        problem = KnapsackProblem(
+            [Item(1e308, 1.0), Item(1e308, 1.0)], capacity=2.0
+        )
+        result = solve_astar(problem)
+        evaluated = evaluate_binary_solution_exact(problem, [1, 1])
+        self.assertEqual(result.binary_vector, [1, 1])
+        self.assertTrue(result.is_feasible)
+        self.assertTrue(result.optimality_proven)
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(result.objective_exact, evaluated.objective_exact)
+        self.assertEqual(result.objective_range, "out_of_range")
+        self.assertIsNone(result.total_value)
+        self.assertEqual(result.total_weight, 2.0)
 
     def test_full_astar_solution_contract(self) -> None:
         result = solve_astar(self.problem)
@@ -112,6 +133,66 @@ class TestAStarInterface(unittest.TestCase):
                 self.assertEqual(result.total_value, expected)
                 self.assert_valid_solution(problem, result)
 
+    def test_max_finite_capacity_does_not_overflow_search_margin(self) -> None:
+        problem = KnapsackProblem([Item(1.0, 1.0)], capacity=sys.float_info.max)
+        result = solve_astar(problem)
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(result.total_value, 1.0)
+        self.assert_valid_solution(problem, result)
+
+    def test_overflow_densities_keep_true_ratio_order(self) -> None:
+        problem = KnapsackProblem(
+            [Item(1e210, 1e-100), Item(1e150, 1e-210), Item(1e200, 1e-200)],
+            capacity=1e-200,
+        )
+        result = solve_astar(problem)
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(result.binary_vector, [0, 0, 1])
+        self.assertEqual(result.total_value, 1e200)
+        self.assert_valid_solution(problem, result)
+
+    def test_underflow_densities_keep_true_ratio_order(self) -> None:
+        problem = KnapsackProblem(
+            [Item(1e-210, 1e210), Item(1e-200, 1e190), Item(1e-150, 1e200)],
+            capacity=1e200,
+        )
+        result = solve_astar(problem)
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(result.binary_vector, [0, 0, 1])
+        self.assertEqual(result.total_value, 1e-150)
+        self.assert_valid_solution(problem, result)
+
+    def test_mixed_magnitude_does_not_drop_small_value_terms(self) -> None:
+        problem = KnapsackProblem(
+            [Item(1e16, 1.0), Item(0.9, 1.0), Item(0.6, 0.9), Item(0.6, 0.9)],
+            capacity=2.8,
+        )
+        expected = max(
+            value
+            for bits in itertools.product((0, 1), repeat=4)
+            for value, _, feasible in [evaluate_binary_solution(problem, bits)]
+            if feasible
+        )
+        result = solve_astar(problem)
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(result.binary_vector, [1, 0, 1, 1])
+        self.assertEqual(result.total_value, expected)
+        self.assert_valid_solution(problem, result)
+
+    def test_upper_bound_admits_decimal_feasible_completion(self) -> None:
+        problem = KnapsackProblem(
+            [Item(4.4, 1.2), Item(5.9, 0.7), Item(4.3, 1.9)],
+            capacity=3.8,
+        )
+        bound = compute_upper_bound(problem, 0, problem.capacity)
+        value, _, feasible = evaluate_binary_solution(problem, [1, 1, 1])
+        self.assertTrue(feasible)
+        self.assertGreaterEqual(bound, value)
+        result = solve_astar(problem)
+        self.assertEqual(result.status, "optimal")
+        self.assertEqual(result.total_value, value)
+        self.assert_valid_solution(problem, result)
+
     def test_small_objective_improvements_are_not_pruned(self) -> None:
         problem = self.sample_problem()
         scaled = KnapsackProblem(
@@ -178,11 +259,11 @@ class TestAStarInterface(unittest.TestCase):
             bound_calls += 1
             if bound_calls == 3:
                 clock[0] = 2.0
-            return compute_upper_bound(*args, **kwargs)
+            return _fractional_gain(*args, **kwargs)
 
         problem = self.sample_problem()
         with patch("algorithms.astar.time.perf_counter", side_effect=lambda: clock[0]), \
-                patch("algorithms.astar.compute_upper_bound", side_effect=timed_bound):
+                patch("algorithms.astar._fractional_gain", side_effect=timed_bound):
             result = solve_astar(problem, time_limit_sec=1.0)
         self.assertEqual(result.status, "time_limit")
         self.assertEqual(result.metrics["expanded_nodes"], 1)

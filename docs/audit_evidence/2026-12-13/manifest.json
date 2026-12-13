@@ -1,0 +1,54 @@
+{
+  "audit_date": "2026-12-13",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "source_commit": "78164e0bc9a9c7817100754fe3ef15d14a81584f",
+  "scope_note": "Application Python source/tests unchanged from this commit; four documentation files have uncommitted audit updates.",
+  "environment": {
+    "python": "3.12.7",
+    "pytest": "9.2.0",
+    "numpy": "2.5.4",
+    "PySide6": "6.12.1",
+    "matplotlib": "3.11.2",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "QT_QPA_PLATFORM": "offscreen"
+  },
+  "command": "QT_QPA_PLATFORM=offscreen python -m pytest tests/ -v",
+  "source_sha256": {
+    "algorithms/__init__.py": "b4f860fb7ec9cb89b69d0e1400fb019ec150d1be4e1eba48650656223fa8bb23",
+    "algorithms/astar.py": "ae0b0f917a90e46f43e5210a80b5af2ce52db368e13e2809811bedf7bcb749ce",
+    "algorithms/firefly.py": "c8f51f7d4a9bd44c20ac77f1d14784715684f5e09882c0ff89c9d78d879f3fb1",
+    "core/__init__.py": "121b2e7bd662c53d2afa499480db103647062a5acd1a17ab1e6e8d323c9db871",
+    "core/dataset.py": "4c9bd00721ff71375dd17bdd25211220de196f34a049b552f03385593596c08c",
+    "core/evaluation.py": "ad4edb240e354c4e8a1b2fd6055c83c29ba88f3d93cca13a85d1f338dad5d1c0",
+    "core/knapsack.py": "facb140108557936f219d02e2f3c689ced8fa93c56866dc4dda7112dec8f667c",
+    "experiments/__init__.py": "59893f0b212251b5ee74b3633602ef1386b9579a58df9b4f597a55c8159f9a60",
+    "experiments/benchmark.py": "6aa9a3e11755390acdd0dabde75216ffd01c4628033bba8880aa6ccb842f690f",
+    "gui/__init__.py": "a01b93f881cc7a9176f896d93e532e3de6fdb320b67a3752d2e1c32414586d2e",
+    "gui/main_window.py": "32da595f153ef38e1736d5db5b5c1fc770033766953cf87df915c72d799b9f13",
+    "main.py": "9237326b653959776671fd3bee49d00146376eeed8a3a78aa43f29b5c6167fdf",
+    "tests/__init__.py": "eecba3c1c57b92ad9c73b77a8d684a724bddb749f3271aaa7c045c7d0320e3c5",
+    "tests/test_astar.py": "56dc6f0777251a04fc2ea2584f1648e50ac4f7c511ecb89bd62865cfb61f699f",
+    "tests/test_core.py": "d01fa520934aa2808a71a4140349187cb5c39b0e46c4407ebf116973f3ecf472",
+    "tests/test_firefly.py": "cdae0adc4d4006c40aa7067f917a2b31a0731ac5b541892c1fe33633a0a5c36f",
+    "tests/test_integration.py": "3fb5dff781c34f47e60d77d6f24c63f639419bc5864ea022069b326bf43a2378",
+    "tests/test_main.py": "798cd62daf6dbb4d665fe179c12bd613147fd343ccee85b9447f59d3eae30bd2"
+  },
+  "documentation_sha256": {
+    "README.md": "433a256867ea2be28a6e7c7bc2523ddaa768862fbbf2c1825d9b339811a5573b",
+    "docs/DATA.md": "f072a88f1f0099c47abf2584afc6960cb08ee7bffcd60b5a672fb523718e95a7",
+    "docs/INTERFACE_CONTRACT.md": "43f51ec17032a009be911a199db02a82932162f61ef45f605fd6f0cc1e16124f",
+    "docs/SUMMARY.md": "4d547f30ab9edccc4eb4114757612c6d32d53bb425c6916b5d54b62a62da43c8"
+  },
+  "evidence_sha256": {
+    "additional_checks.json": "e3108e4dedd73d691ff55865c1355eba65b038ad4258e08d92b0b26d10ea61b4",
+    "astar_verification.json": "ccdffce668cfb148b473cadafc813a9b51fe9e409cbd71f018de2d5d85acf839",
+    "benchmark_verification.json": "99c11761243a357f5be59854a1aa0b5477d882918fee2069c85c6732718757b7",
+    "findings.json": "df07f5f47c54ad943ee7da44afad04bda7644d8aae785b2b491d7e70946a1966",
+    "firefly_verification.json": "7c4a01cd9c244c7d026f1b38aa557607d71c7dee1cbf9eaf74ce5a5488d44f0b",
+    "integration_verification.json": "dd08c4599e8e68c3d05bee81fe57da6b272ff73ce82a1ca14ab30c08178a549c",
+    "pytest.log": "bcbc4ab3b2840600c5cdc33b5343c7944d1d6a1252beecc644b9ca7b685db3da"
+  },
+  "report_sha256": {
+    "docs/TECHNICAL_AUDIT.md": "dcd48cf393743b96326aaca3af592c82f0b91bd84599f764706bff0ca95d7d4f"
+  }
+}

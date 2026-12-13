@@ -1,286 +1,186 @@
-"""A* Search Algorithm with Branch-and-Bound Pruning for 0/1 Knapsack.
+"""Exact branch-and-bound A* for knapsack-binary64-exact-v2.
 
-Responsible member: TV2
-
-Mathematical Formulation:
-- State Representation at decision level (0 <= level <= n):
-    State: (level, current_weight, current_value, chosen_mask)
-- Decision Tree Actions:
-    1. Take item at level (action = 1): valid if current_weight + item.weight <= capacity.
-    2. Skip item at level (action = 0): always valid.
-- Edge Costs and Cost Function g(n):
-    Formulated as minimizing forfeited/missed value:
-    Edge cost for taking item k: 0.0
-    Edge cost for skipping item k: v_k
-    g(n) = sum_{k=0}^{level-1} v_k * (1 - x_k) = sum_{k=0}^{level-1} v_k - current_value(n) >= 0.
-- Heuristic Function h(n) and Evaluation Function f(n):
-    Let rem_gain = compute_upper_bound(problem, level, rem_cap, sorted_indices)
-    h(n) = max(0.0, V_rem(n) - rem_gain), where V_rem(n) = sum_{k=level}^{n-1} v_k
-    f(n) = g(n) + h(n) = V_all - max_possible_value(n)
-    h(n) is admissible because fractional relaxation bounds all discrete binary completions.
-- Pruning:
-    Branch-and-Bound pruning cuts off nodes where:
-    current_value(n) + rem_gain <= best_feasible_value.
+For a partial state, g is skipped value, h is remaining value minus the
+fractional gain. Thus f = V_all - U: min-f orders the largest exact upper
+bound first. Only the clock and public projections use floating point.
 """
-
 from __future__ import annotations
 
 import heapq
 import math
 import time
 from dataclasses import dataclass
+from fractions import Fraction
 
-from core.evaluation import compute_upper_bound, evaluate_binary_solution
-from core.knapsack import KnapsackProblem, SolutionResult
+from core.evaluation import evaluate_binary_solution_exact
+from core.knapsack import KnapsackProblem, SolutionResult, require_int, require_problem, _validate_number
+from core.numerical import CONTRACT_VERSION
 
 
 @dataclass(frozen=True, slots=True)
 class _AStarState:
-    """A node in the fixed-order 0/1 knapsack decision tree.
-
-    ``level`` is the number of items in ``sorted_indices`` already decided and
-    ``chosen_mask`` stores the selected positions in the original problem.  The
-    mask compactly records the path while keeping states immutable for the
-    priority queue.
-    """
-
     level: int
-    current_weight: float
-    current_value: float
+    current_weight: Fraction
+    current_value: Fraction
     chosen_mask: int
-    g_cost: float
-    h_cost: float
-    upper_bound: float
+    g_cost: Fraction
+    h_cost: Fraction
+    upper_bound: Fraction
 
     @property
-    def f_cost(self) -> float:
+    def f_cost(self) -> Fraction:
         return self.g_cost + self.h_cost
+
+
+def _capacity_envelope(capacity: float) -> Fraction:
+    # ulp is an exactly representable power of two, including at max finite.
+    # Do not form the midpoint in binary64 (it may overflow or round down).
+    return Fraction(capacity) + Fraction(math.ulp(capacity)) / 2
+
+
+def _fractional_gain(
+    values: tuple[Fraction, ...], weights: tuple[Fraction, ...],
+    order: tuple[int, ...], level: int, remaining: Fraction,
+) -> Fraction:
+    """Exact fractional relaxation for a density-sorted suffix."""
+    gain = Fraction(0)
+    for index in order[level:]:
+        if remaining <= 0:
+            break
+        amount = min(weights[index], remaining)
+        gain += values[index] * amount / weights[index]
+        remaining -= amount
+    return gain
 
 
 def solve_astar(
     problem: KnapsackProblem,
     time_limit_sec: float = 5.0,
     max_expanded_nodes: int = 100_000,
+    *,
+    stop_check: object | None = None,
 ) -> SolutionResult:
-    """Solves the 0/1 Knapsack Problem using A* Search with upper-bound pruning.
+    """Return a v2 exact-objective incumbent and explicit termination metadata.
 
-    Args:
-        problem: KnapsackProblem instance to solve.
-        time_limit_sec: Maximum wall-clock time limit in seconds (strictly positive).
-        max_expanded_nodes: Maximum allowable node expansions before stopping.
-
-    Returns:
-        SolutionResult: Standard outcome containing chosen items, metrics, and status
-            ("optimal", "time_limit", or "max_expanded"). The empty selection is
-            feasible even when no item fits. Limits are checked cooperatively
-            during setup and between node expansions; setup counts toward time.
-
-    Raises:
-        ValueError: If the resource limits are invalid.
+    Cancellation returns status feasible/reason cancelled, not time_limit.
+    Limits are cooperative. A completed frontier/bound proof takes precedence
+    over a coincident resource limit. Unexpected programming/input errors are
+    propagated, not mislabeled as numerical failures.
     """
-    if not math.isfinite(time_limit_sec) or time_limit_sec <= 0.0:
-        raise ValueError(
-            f"time_limit_sec must be a positive finite float, got {time_limit_sec!r}"
-        )
-    if (
-        isinstance(max_expanded_nodes, bool)
-        or not isinstance(max_expanded_nodes, int)
-        or max_expanded_nodes < 1
-    ):
-        raise ValueError(
-            f"max_expanded_nodes must be an integer >= 1, got {max_expanded_nodes!r}"
-        )
-
+    require_problem(problem)
+    _validate_number(time_limit_sec, "time_limit_sec", positive=True)
+    require_int(max_expanded_nodes, "max_expanded_nodes", minimum=1)
     started = time.perf_counter()
-    n_items = problem.num_items
-    capacity = problem.capacity
-    # Different summation orders may differ by a few ulps. Use conservative
-    # search capacity so sorting cannot discard a feasible boundary solution;
-    # consider_solution still enforces core's strict, original-order capacity.
-    search_capacity = capacity + n_items * math.ulp(capacity)
-
-    def elapsed() -> float:
-        return time.perf_counter() - started
-
-    # A* and the fractional bound use the same order.  The order is only an
-    # internal search detail, so the returned vector remains in input order.
-    sorted_indices = tuple(
-        sorted(range(n_items), key=lambda index: problem[index].density, reverse=True)
-    )
-    remaining_values = [0.0] * (n_items + 1)
-    for level in range(n_items - 1, -1, -1):
-        remaining_values[level] = (
-            remaining_values[level + 1] + problem[sorted_indices[level]].value
-        )
-
-    # Obtain an inexpensive feasible incumbent before expanding the tree.  It
-    # substantially increases the amount of branch-and-bound pruning while the
-    # empty solution guarantees feasibility for every valid problem instance.
-    greedy_mask = 0
-    greedy_weight = 0.0
-    greedy_value = 0.0
-    for item_index in sorted_indices:
-        if elapsed() >= time_limit_sec:
-            break
-        item = problem[item_index]
-        if item.value > 0.0 and greedy_weight + item.weight <= search_capacity:
-            greedy_weight += item.weight
-            greedy_value += item.value
-            greedy_mask |= 1 << item_index
-
-    best_value = 0.0
+    # Isolate the run from subsequent reassignment of mutable problem fields.
+    problem = KnapsackProblem(tuple(problem.items), problem.capacity, problem.name)
+    n = problem.num_items
     best_mask = 0
+    best = evaluate_binary_solution_exact(problem, [0] * n)
+    initial = best
+    expanded = generated = pruned = max_frontier = 0
 
-    def consider_solution(mask: int, value: float) -> None:
-        nonlocal best_mask, best_value
-        if value > best_value:
-            # Evaluate in input order, matching core's floating-point sums and
-            # strict feasibility check, before accepting an incumbent.
-            bits = [int(bool(mask & (1 << index))) for index in range(n_items)]
-            candidate_value, _, feasible = evaluate_binary_solution(problem, bits)
-            if feasible and candidate_value > best_value:
-                best_value = candidate_value
-                best_mask = mask
+    def stop_reason() -> str | None:
+        if callable(stop_check) and stop_check():
+            return "cancelled"
+        if time.perf_counter() - started >= time_limit_sec:
+            return "time_limit"
+        return None
 
-    consider_solution(greedy_mask, greedy_value)
-    initial_incumbent = best_value
-
-    def make_result(
-        status: str, *, expanded: int, generated: int, pruned: int, max_frontier: int
-    ) -> SolutionResult:
-        binary_vector = [
-            1 if (best_mask & (1 << index)) else 0 for index in range(n_items)
-        ]
-        selected_indices = [index for index, bit in enumerate(binary_vector) if bit]
-        total_value, total_weight, feasible = evaluate_binary_solution(
-            problem, binary_vector
-        )
+    def result(reason: str) -> SolutionResult:
+        proven = reason in ("frontier_exhausted", "bound_closed")
+        status = {"frontier_exhausted": "optimal", "bound_closed": "optimal",
+                  "time_limit": "time_limit", "node_limit": "max_expanded",
+                  "cancelled": "feasible", "numerical_failure": "feasible"}[reason]
+        bits = [int(bool(best_mask & (1 << i))) for i in range(n)]
         return SolutionResult(
-            algorithm_name="astar",
-            selected_indices=selected_indices,
-            binary_vector=binary_vector,
-            total_value=float(total_value),
-            total_weight=float(total_weight),
-            is_feasible=feasible,
-            execution_time_ms=max(0.0, elapsed() * 1000.0),
-            status=status,
-            metrics={
-                "expanded_nodes": expanded,
-                "generated_nodes": generated,
-                "pruned_nodes": pruned,
-                "max_frontier_size": max_frontier,
-                "initial_incumbent_value": float(initial_incumbent),
-            },
+            algorithm_name="astar", selected_indices=[i for i, b in enumerate(bits) if b],
+            binary_vector=bits, total_value=best.total_value, total_weight=best.total_weight,
+            is_feasible=best.is_feasible,
+            execution_time_ms=max(0., (time.perf_counter() - started) * 1000),
+            status=status, objective_exact=best.objective_exact,
+            objective_range=best.objective_range, contract_version=CONTRACT_VERSION,
+            optimality_proven=proven, termination_reason=reason,
+            proof_provenance={"producer": "algorithms.astar.solve_astar",
+                              "build": "exact-bnb-v2-1", "method": reason} if proven else None,
+            metrics={"expanded_nodes": expanded, "generated_nodes": generated,
+                     "pruned_nodes": pruned, "max_frontier_size": max_frontier,
+                     "initial_incumbent_value": initial.total_value},
         )
 
-    if elapsed() >= time_limit_sec:
-        return make_result(
-            "time_limit", expanded=0, generated=0, pruned=0, max_frontier=0
-        )
+    def consider(mask: int):
+        nonlocal best, best_mask
+        evaluated = evaluate_binary_solution_exact(problem, [int(bool(mask & (1 << i))) for i in range(n)])
+        if evaluated.is_feasible and evaluated.objective_exact > best.objective_exact:
+            best, best_mask = evaluated, mask
+        return evaluated
 
-    # The root's g cost is zero: no item has been skipped.  For a node at level
-    # k, g is the total value forfeited by skip edges among the first k items.
-    root_bound = compute_upper_bound(
-        problem, 0, search_capacity, sorted_indices=sorted_indices
-    )
-    root = _AStarState(
-        level=0,
-        current_weight=0.0,
-        current_value=0.0,
-        chosen_mask=0,
-        g_cost=0.0,
-        h_cost=max(0.0, remaining_values[0] - root_bound),
-        upper_bound=root_bound,
-    )
-
-    # Heap key is f(n)=V_all-upper_bound(n), so the node with the largest
-    # attainable value is expanded first.  A monotonically increasing counter
-    # avoids comparing state objects when keys tie.
-    queue: list[tuple[float, int, _AStarState]] = []
-    counter = 0
-    heapq.heappush(queue, (root.f_cost, counter, root))
-    generated_nodes = 1
-    expanded_nodes = 0
-    pruned_nodes = 0
-    max_frontier = 1
-    status = "optimal"
-
-    while queue:
-        if elapsed() >= time_limit_sec:
-            status = "time_limit"
-            break
-        _, _, state = heapq.heappop(queue)
-        # An incumbent can improve after this node was enqueued.  Recheck its
-        # bound when popped to avoid expanding stale dominated work.
-        if state.upper_bound <= best_value:
-            pruned_nodes += 1
-            continue
-        if expanded_nodes >= max_expanded_nodes:
-            status = "max_expanded"
-            break
-
-        expanded_nodes += 1
-        item_index = sorted_indices[state.level]
-        item = problem[item_index]
-        next_level = state.level + 1
-
-        def enqueue_child(
-            *, weight: float, value: float, mask: int, edge_cost: float
-        ) -> None:
-            nonlocal counter, generated_nodes, pruned_nodes, max_frontier
-            generated_nodes += 1
-            # Undecided items may all be skipped, so every partial node is a
-            # feasible complete selection. Save it before pruning or stopping.
-            consider_solution(mask, value)
-            remaining_capacity = search_capacity - weight
-            remaining_gain = compute_upper_bound(
-                problem,
-                next_level,
-                remaining_capacity,
-                sorted_indices=sorted_indices,
-            )
-            child_upper = value + remaining_gain
-            # The branch cannot improve the incumbent.  Equality is safe to
-            # prune because the solver only needs one optimal solution.
-            if next_level == n_items or child_upper <= best_value:
-                pruned_nodes += 1
-                return
-
-            child = _AStarState(
-                level=next_level,
-                current_weight=weight,
-                current_value=value,
-                chosen_mask=mask,
-                g_cost=state.g_cost + edge_cost,
-                h_cost=max(0.0, remaining_values[next_level] - remaining_gain),
-                upper_bound=child_upper,
-            )
-            counter += 1
-            heapq.heappush(queue, (child.f_cost, counter, child))
-            max_frontier = max(max_frontier, len(queue))
-
-        # Taking an item has zero forfeiture edge cost. Only complete feasible
-        # selections validated in input order can become the incumbent.
-        if state.current_weight + item.weight <= search_capacity:
-            enqueue_child(
-                weight=state.current_weight + item.weight,
-                value=state.current_value + item.value,
-                mask=state.chosen_mask | (1 << item_index),
-                edge_cost=0.0,
-            )
-
-        # Skipping an item incurs its value as the forfeiture edge cost.
-        enqueue_child(
-            weight=state.current_weight,
-            value=state.current_value,
-            mask=state.chosen_mask,
-            edge_cost=item.value,
-        )
-
-    return make_result(
-        status,
-        expanded=expanded_nodes,
-        generated=generated_nodes,
-        pruned=pruned_nodes,
-        max_frontier=max_frontier,
-    )
+    try:
+        reason = stop_reason()
+        if reason:
+            return result(reason)
+        values = tuple(Fraction(item.value) for item in problem.items)
+        weights = tuple(Fraction(item.weight) for item in problem.items)
+        order = tuple(sorted(range(n), key=lambda i: values[i] / weights[i], reverse=True))
+        envelope = _capacity_envelope(problem.capacity)
+        suffix = [Fraction(0)] * (n + 1)
+        for level in range(n - 1, -1, -1):
+            suffix[level] = suffix[level + 1] + values[order[level]]
+        greedy_mask = 0
+        for index in order:
+            reason = stop_reason()
+            if reason:
+                initial = best
+                return result(reason)
+            if values[index] == 0:
+                continue
+            trial = greedy_mask | (1 << index)
+            evaluated = consider(trial)
+            if evaluated.is_feasible:
+                greedy_mask = trial
+        initial = best
+        reason = stop_reason()
+        if reason:
+            return result(reason)
+        gain = _fractional_gain(values, weights, order, 0, envelope)
+        root = _AStarState(0, Fraction(0), Fraction(0), 0, Fraction(0), suffix[0] - gain, gain)
+        queue = [(root.f_cost, 0, root)]
+        generated = max_frontier = 1
+        counter = 0
+        while queue:
+            # Heap min-f == max-U. A stale bound still safely covers its subtree.
+            if queue[0][2].upper_bound <= best.objective_exact:
+                pruned += len(queue)
+                return result("bound_closed")
+            reason = stop_reason()
+            if reason:
+                return result(reason)
+            if expanded >= max_expanded_nodes:
+                return result("node_limit")
+            _, _, state = heapq.heappop(queue)
+            expanded += 1
+            index = order[state.level]
+            level = state.level + 1
+            for take in (True, False):
+                mask = state.chosen_mask | (1 << index) if take else state.chosen_mask
+                weight = state.current_weight + (weights[index] if take else 0)
+                value = state.current_value + (values[index] if take else 0)
+                generated += 1
+                if weight > envelope:
+                    pruned += 1
+                    continue
+                consider(mask)  # authoritative feasibility, not envelope acceptance
+                gain = _fractional_gain(values, weights, order, level, envelope - weight)
+                upper = value + gain
+                if level == n or upper <= best.objective_exact:
+                    pruned += 1
+                    continue
+                g = state.g_cost + (0 if take else values[index])
+                child = _AStarState(level, weight, value, mask, g, suffix[level] - gain, upper)
+                counter += 1
+                heapq.heappush(queue, (child.f_cost, counter, child))
+                max_frontier = max(max_frontier, len(queue))
+        return result("frontier_exhausted")
+    except ArithmeticError:
+        # Exact arithmetic has no intentional overflow fallback. If it fails,
+        # retain the last verified incumbent and never claim frontier closure.
+        return result("numerical_failure")

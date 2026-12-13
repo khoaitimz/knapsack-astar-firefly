@@ -6,6 +6,7 @@ Responsible member: TV4
 from __future__ import annotations
 
 from pathlib import Path
+import math
 from typing import Any
 
 from algorithms.astar import solve_astar
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -42,13 +44,61 @@ from PySide6.QtWidgets import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATASETS_DIR = PROJECT_ROOT / "assets" / "datasets"
 
+# Workers detached on window close so QThread is not destroyed while run() lives.
+_LIVE_WORKERS: set[QThread] = set()
+_WORKER_WAIT_MS = 2000
+
+
+def _format_capacity(value: float) -> str:
+    return format(float(value), ".17g")
+
+
+def comparison_lines(astar: SolutionResult, firefly: SolutionResult) -> list[str]:
+    """Labels for A* vs Firefly. Optimality gap only if A* is proven optimal."""
+    astar_value = float(astar.total_value)
+    firefly_value = float(firefly.total_value)
+    proven = astar.status == "optimal" and astar.is_feasible
+    if proven and astar_value > 0.0:
+        gap = (astar_value - firefly_value) / astar_value * 100.0
+        return [
+            f"optimality_gap % (A* đã chứng minh optimal): {gap:.4f}",
+        ]
+    if not proven and astar_value > 0.0:
+        delta = (astar_value - firefly_value) / astar_value * 100.0
+        return [
+            "optimality_gap: không áp dụng "
+            f"(A* status={astar.status}, chưa chứng minh optimal)",
+            (
+                "chênh lệch so với best-known hiện tại % "
+                f"(không phải optimality gap): {delta:.4f}"
+            ),
+        ]
+    return [
+        "optimality_gap: chưa có dữ liệu để tính "
+        f"(A* status={astar.status}, total_value={astar_value})",
+    ]
+
+
+def _parse_capacity_text(text: str) -> float | None:
+    try:
+        parsed = float(text.strip())
+    except (TypeError, ValueError):
+        return None
+    if isinstance(parsed, bool) or not math.isfinite(parsed) or parsed <= 0.0:
+        return None
+    return parsed
+
 
 class SolverWorker(QThread):
-    """Background thread worker to execute Knapsack solvers asynchronously."""
+    """Background thread worker to execute Knapsack solvers asynchronously.
 
-    finished = Signal(SolutionResult)
+    Result signals are not named ``finished`` so they do not shadow QThread.finished.
+    """
+
+    solver_finished = Signal(SolutionResult)
     compare_finished = Signal(object, object)
     error = Signal(str)
+    cancelled = Signal(int)
 
     def __init__(
         self,
@@ -65,31 +115,57 @@ class SolverWorker(QThread):
         self.firefly_config = firefly_config
         self.astar_time_limit_sec = astar_time_limit_sec
         self.astar_max_expanded_nodes = astar_max_expanded_nodes
+        self.job_id = 0
+
+    def _stop_requested(self) -> bool:
+        return self.isInterruptionRequested()
 
     def run(self) -> None:
+        terminal_signal = None
+        terminal_args = ()
         try:
-            if self.algorithm == "astar":
-                result = solve_astar(
-                    problem=self.problem,
-                    time_limit_sec=self.astar_time_limit_sec,
-                    max_expanded_nodes=self.astar_max_expanded_nodes,
-                )
-                self.finished.emit(result)
-            elif self.algorithm == "firefly":
-                result = solve_firefly(problem=self.problem, config=self.firefly_config)
-                self.finished.emit(result)
-            elif self.algorithm == "compare":
-                astar_result = solve_astar(
-                    problem=self.problem,
-                    time_limit_sec=self.astar_time_limit_sec,
-                    max_expanded_nodes=self.astar_max_expanded_nodes,
-                )
-                firefly_result = solve_firefly(problem=self.problem, config=self.firefly_config)
-                self.compare_finished.emit(astar_result, firefly_result)
-            else:
-                raise ValueError(f"Unknown algorithm: {self.algorithm}")
+            if not self.isInterruptionRequested():
+                if self.algorithm == "astar":
+                    result = solve_astar(
+                        problem=self.problem,
+                        time_limit_sec=self.astar_time_limit_sec,
+                        max_expanded_nodes=self.astar_max_expanded_nodes,
+                        stop_check=self._stop_requested,
+                    )
+                    terminal_signal, terminal_args = self.solver_finished, (result,)
+                elif self.algorithm == "firefly":
+                    result = solve_firefly(
+                        problem=self.problem,
+                        config=self.firefly_config,
+                        stop_check=self._stop_requested,
+                    )
+                    terminal_signal, terminal_args = self.solver_finished, (result,)
+                elif self.algorithm == "compare":
+                    astar_result = solve_astar(
+                        problem=self.problem,
+                        time_limit_sec=self.astar_time_limit_sec,
+                        max_expanded_nodes=self.astar_max_expanded_nodes,
+                        stop_check=self._stop_requested,
+                    )
+                    if not self.isInterruptionRequested():
+                        firefly_result = solve_firefly(
+                            problem=self.problem,
+                            config=self.firefly_config,
+                            stop_check=self._stop_requested,
+                        )
+                        terminal_signal = self.compare_finished
+                        terminal_args = (astar_result, firefly_result)
+                else:
+                    raise ValueError(f"Unknown algorithm: {self.algorithm}")
         except Exception as exc:
-            self.error.emit(str(exc))
+            terminal_signal, terminal_args = self.error, (str(exc),)
+
+        # Commit exactly one job outcome; QThread.finished remains lifecycle-only.
+        # Do not recheck interruption after emitting a success/error outcome.
+        if self.isInterruptionRequested():
+            self.cancelled.emit(self.job_id)
+        elif terminal_signal is not None:
+            terminal_signal.emit(*terminal_args)
 
 
 class ConvergenceCanvas(FigureCanvasQTAgg):
@@ -141,6 +217,11 @@ class KnapsackMainWindow(QMainWindow):
         super().__init__(parent)
         self.problem: KnapsackProblem | None = None
         self.worker: SolverWorker | None = None
+        self._closing = False
+        self._active_job_id = 0
+        self._next_job_id = 0
+        self._job_problem: KnapsackProblem | None = None
+        self._capacity_exact: float | None = None
         self._astar_result: SolutionResult | None = None
         self._firefly_result: SolutionResult | None = None
         self.init_ui()
@@ -179,31 +260,31 @@ class KnapsackMainWindow(QMainWindow):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         items_layout.addWidget(self.items_table)
         row_btns = QHBoxLayout()
-        add_btn = QPushButton("Thêm dòng")
-        del_btn = QPushButton("Xóa dòng")
-        add_btn.clicked.connect(self._add_item_row)
-        del_btn.clicked.connect(self._remove_item_row)
-        row_btns.addWidget(add_btn)
-        row_btns.addWidget(del_btn)
+        self.add_item_btn = QPushButton("Thêm dòng")
+        self.del_item_btn = QPushButton("Xóa dòng")
+        self.add_item_btn.clicked.connect(lambda _checked=False: self._add_item_row())
+        self.del_item_btn.clicked.connect(lambda _checked=False: self._remove_item_row())
+        row_btns.addWidget(self.add_item_btn)
+        row_btns.addWidget(self.del_item_btn)
         items_layout.addLayout(row_btns)
         cap_form = QFormLayout()
-        self.capacity_spin = QDoubleSpinBox()
-        self.capacity_spin.setRange(0.01, 1e9)
-        self.capacity_spin.setDecimals(4)
-        self.capacity_spin.setValue(20.0)
-        cap_form.addRow("Capacity W", self.capacity_spin)
+        self.capacity_edit = QLineEdit()
+        self._capacity_exact = 20.0
+        self.capacity_edit.setText(_format_capacity(20.0))
+        self.capacity_edit.editingFinished.connect(self._on_capacity_edited)
+        cap_form.addRow("Capacity W", self.capacity_edit)
         items_layout.addLayout(cap_form)
         left_layout.addWidget(items_group, 1)
 
         io_group = QGroupBox("Nạp / sinh dữ liệu")
         io_layout = QVBoxLayout(io_group)
         load_row = QHBoxLayout()
-        load_json_btn = QPushButton("Tải JSON")
-        load_csv_btn = QPushButton("Tải CSV")
-        load_json_btn.clicked.connect(self._load_json)
-        load_csv_btn.clicked.connect(self._load_csv)
-        load_row.addWidget(load_json_btn)
-        load_row.addWidget(load_csv_btn)
+        self.load_json_btn = QPushButton("Tải JSON")
+        self.load_csv_btn = QPushButton("Tải CSV")
+        self.load_json_btn.clicked.connect(self._load_json)
+        self.load_csv_btn.clicked.connect(self._load_csv)
+        load_row.addWidget(self.load_json_btn)
+        load_row.addWidget(self.load_csv_btn)
         io_layout.addLayout(load_row)
         gen_form = QFormLayout()
         self.n_items_spin = QSpinBox()
@@ -221,9 +302,9 @@ class KnapsackMainWindow(QMainWindow):
         gen_form.addRow("capacity_ratio", self.ratio_spin)
         gen_form.addRow("seed", self.seed_spin)
         io_layout.addLayout(gen_form)
-        gen_btn = QPushButton("Sinh dữ liệu")
-        gen_btn.clicked.connect(self._generate_dataset)
-        io_layout.addWidget(gen_btn)
+        self.gen_btn = QPushButton("Sinh dữ liệu")
+        self.gen_btn.clicked.connect(self._generate_dataset)
+        io_layout.addWidget(self.gen_btn)
         left_layout.addWidget(io_group)
 
         cfg_group = QGroupBox("Thuật toán")
@@ -324,31 +405,81 @@ class KnapsackMainWindow(QMainWindow):
 
     def set_problem(self, problem: KnapsackProblem) -> None:
         self.problem = problem
-        self.capacity_spin.setValue(float(problem.capacity))
+        self._capacity_exact = float(problem.capacity)
+        self.capacity_edit.blockSignals(True)
+        self.capacity_edit.setText(_format_capacity(self._capacity_exact))
+        self.capacity_edit.blockSignals(False)
+        displayed = _parse_capacity_text(self.capacity_edit.text())
+        if displayed != self._capacity_exact:
+            QMessageBox.warning(
+                self,
+                "Capacity không hiển thị đủ chính xác",
+                (
+                    f"Capacity gốc {self._capacity_exact!r} không biểu diễn được "
+                    f"trên ô nhập (đang hiện {displayed!r}). "
+                    "Solver vẫn dùng giá trị gốc cho đến khi bạn sửa ô Capacity."
+                ),
+            )
         self.items_table.setRowCount(0)
         for item in problem.items:
             self._add_item_row(item.id, item.value, item.weight)
 
+    def is_solver_busy(self) -> bool:
+        return self.worker is not None and self.worker.isRunning()
+
     def run_solver(self, algorithm: str) -> None:
-        if self.problem is None:
+        if self.problem is None or self.is_solver_busy() or self._closing:
             return
         self._start_worker(algorithm)
 
-    def on_solver_finished(self, result: SolutionResult) -> None:
-        self._set_running(False)
+    def cancel_solver(self) -> None:
+        worker = self.worker
+        if worker is None or not worker.isRunning():
+            return
+        worker.requestInterruption()
+
+    def _job_is_current(self, job_id: int | None = None) -> bool:
+        if self._closing:
+            return False
+        sender = self.sender()
+        if job_id is None and isinstance(sender, SolverWorker):
+            job_id = sender.job_id
+        if job_id is None:
+            job_id = self._active_job_id
+        return job_id == self._active_job_id
+
+    def on_solver_finished(self, result: SolutionResult, job_id: int | None = None) -> None:
+        if not self._job_is_current(job_id):
+            return
         if result.algorithm_name == "astar":
             self._astar_result = result
             self._firefly_result = None
         else:
             self._firefly_result = result
         self._render_results()
+        self._set_running(False)
 
-    def on_solver_error(self, message: str) -> None:
+    def on_solver_error(self, message: str, job_id: int | None = None) -> None:
+        if not self._job_is_current(job_id):
+            return
         self._set_running(False)
         QMessageBox.critical(self, "Lỗi thuật toán", message)
         self.status_label.setText("Lỗi.")
 
-    def on_compare_finished(self, astar_result: SolutionResult, firefly_result: SolutionResult) -> None:
+    def on_solver_cancelled(self, job_id: int | None = None) -> None:
+        if not self._job_is_current(job_id):
+            return
+        self._set_running(False)
+        self.status_label.setText("Đã hủy.")
+
+    def on_compare_finished(
+        self,
+        astar_result: SolutionResult,
+        firefly_result: SolutionResult,
+        job_id: int | None = None,
+    ) -> None:
+        if not self._job_is_current(job_id):
+            return
         self._set_running(False)
         self._astar_result = astar_result
         self._firefly_result = firefly_result
@@ -362,37 +493,113 @@ class KnapsackMainWindow(QMainWindow):
         if not ok:
             QMessageBox.warning(self, "Dữ liệu không hợp lệ", message)
             return
+        if self.is_solver_busy():
+            return
         self.problem = problem
         mode = str(self.mode_combo.currentData())
         self._start_worker(mode)
 
+    def _snapshot_problem(self, problem: KnapsackProblem) -> KnapsackProblem:
+        return KnapsackProblem(
+            items=list(problem.items),
+            capacity=float(problem.capacity),
+            name=problem.name,
+        )
+
+    def _on_worker_thread_finished(self) -> None:
+        worker = self.sender()
+        if not isinstance(worker, SolverWorker):
+            return
+        _LIVE_WORKERS.discard(worker)
+        if self.worker is worker:
+            self.worker = None
+        self._disconnect_worker(worker)
+        worker.deleteLater()
+
     def _start_worker(self, algorithm: str) -> None:
-        if self.problem is None:
+        if self.problem is None or self._closing or self.is_solver_busy():
             return
         try:
             config = self._firefly_config()
         except ValueError as exc:
             QMessageBox.warning(self, "Tham số Firefly không hợp lệ", str(exc))
             return
+        self._next_job_id += 1
+        self._active_job_id = self._next_job_id
+        snapshot = self._snapshot_problem(self.problem)
+        self._job_problem = snapshot
         self._astar_result = None
         self._firefly_result = None
+        # Do not parent the thread to the window: destroying the window must
+        # not destroy a still-running QThread.
         self.worker = SolverWorker(
-            problem=self.problem,
+            problem=snapshot,
             algorithm=algorithm,
             firefly_config=config,
             astar_time_limit_sec=float(self.astar_time_spin.value()),
             astar_max_expanded_nodes=int(self.astar_nodes_spin.value()),
-            parent=self,
+            parent=None,
         )
-        self.worker.finished.connect(self.on_solver_finished)
+        self.worker.job_id = self._active_job_id
+        self.worker.solver_finished.connect(self.on_solver_finished)
         self.worker.error.connect(self.on_solver_error)
         self.worker.compare_finished.connect(self.on_compare_finished)
+        self.worker.cancelled.connect(self.on_solver_cancelled)
+        self.worker.finished.connect(self._on_worker_thread_finished)
         self._set_running(True)
         self.worker.start()
 
+    def _disconnect_worker(self, worker: SolverWorker) -> None:
+        for signal, slot in (
+            (worker.solver_finished, self.on_solver_finished),
+            (worker.error, self.on_solver_error),
+            (worker.compare_finished, self.on_compare_finished),
+            (worker.cancelled, self.on_solver_cancelled),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    def closeEvent(self, event: Any) -> None:
+        self._closing = True
+        worker = self.worker
+        if worker is None:
+            event.accept()
+            return
+        self._disconnect_worker(worker)
+        worker.requestInterruption()
+        if worker.isRunning():
+            worker.wait(_WORKER_WAIT_MS)
+        if worker.isRunning():
+            _LIVE_WORKERS.add(worker)
+        else:
+            self.worker = None
+        event.accept()
+
     def _set_running(self, running: bool) -> None:
         self.run_btn.setEnabled(not running)
+        self.load_json_btn.setEnabled(not running)
+        self.load_csv_btn.setEnabled(not running)
+        self.gen_btn.setEnabled(not running)
+        self.add_item_btn.setEnabled(not running)
+        self.del_item_btn.setEnabled(not running)
+        self.items_table.setEnabled(not running)
+        self.capacity_edit.setEnabled(not running)
         self.status_label.setText("Đang chạy..." if running else "Hoàn tất.")
+
+    def _on_capacity_edited(self) -> None:
+        parsed = _parse_capacity_text(self.capacity_edit.text())
+        if parsed is None:
+            QMessageBox.warning(
+                self,
+                "Dữ liệu không hợp lệ",
+                "Capacity phải là số hữu hạn dương.",
+            )
+            self.capacity_edit.setText(_format_capacity(self._capacity_exact or 20.0))
+            return
+        self._capacity_exact = parsed
+        self.capacity_edit.setText(_format_capacity(parsed))
 
     def _firefly_config(self) -> FireflyConfig:
         seed_val = int(self.fa_seed_spin.value())
@@ -408,6 +615,8 @@ class KnapsackMainWindow(QMainWindow):
         )
 
     def _add_item_row(self, item_id: str = "", value: float = 1.0, weight: float = 1.0) -> None:
+        if isinstance(item_id, bool):
+            item_id = ""
         row = self.items_table.rowCount()
         self.items_table.insertRow(row)
         self.items_table.setItem(row, 0, QTableWidgetItem(str(item_id)))
@@ -433,9 +642,16 @@ class KnapsackMainWindow(QMainWindow):
                 value = float(self._cell_text(row, 1))
                 weight = float(self._cell_text(row, 2))
                 items.append(Item(value=value, weight=weight, id=item_id))
+            capacity = (
+                float(self._capacity_exact)
+                if self._capacity_exact is not None
+                else _parse_capacity_text(self.capacity_edit.text())
+            )
+            if capacity is None:
+                raise ValueError("Capacity must be a positive finite number.")
             problem = KnapsackProblem(
                 items=items,
-                capacity=float(self.capacity_spin.value()),
+                capacity=capacity,
                 name="gui_instance",
             )
         except ValueError as exc:
@@ -521,35 +737,43 @@ class KnapsackMainWindow(QMainWindow):
             self.selected_table.setItem(row, 3, QTableWidgetItem(str(item.weight)))
 
     def _render_results(self) -> None:
-        if self.problem is None:
+        problem = self._job_problem or self.problem
+        if problem is None:
             return
         blocks: list[str] = []
         display = self._firefly_result or self._astar_result
         if self._astar_result is not None and self._firefly_result is not None:
-            blocks.append(self._format_result(self._astar_result, self.problem))
+            blocks.append(self._format_result(self._astar_result, problem))
             blocks.append("")
-            blocks.append(self._format_result(self._firefly_result, self.problem))
-            if self._astar_result.total_value > 0:
-                gap = (
-                    (self._astar_result.total_value - self._firefly_result.total_value)
-                    / self._astar_result.total_value
-                    * 100.0
-                )
-                blocks.append("")
-                blocks.append(f"optimality_gap % (so với A*): {gap:.4f}")
+            blocks.append(self._format_result(self._firefly_result, problem))
+            blocks.append("")
+            blocks.extend(
+                comparison_lines(self._astar_result, self._firefly_result)
+            )
             display = self._firefly_result
         elif display is not None:
-            blocks.append(self._format_result(display, self.problem))
+            blocks.append(self._format_result(display, problem))
+            blocks.append("")
+            blocks.append(
+                "optimality_gap: chưa có dữ liệu để tính "
+                "(cần cả A* đã chạy và Firefly để so sánh)"
+            )
 
         self.result_text.setPlainText("\n".join(blocks))
         if display is not None:
-            self._fill_selected_table(display, self.problem)
+            self._fill_selected_table(display, problem)
 
         history: list[float] = []
         if self._firefly_result is not None:
             raw = self._firefly_result.metrics.get("convergence_history", [])
             if isinstance(raw, list):
                 history = [float(v) for v in raw]
-        astar_ref = None if self._astar_result is None else float(self._astar_result.total_value)
+        astar_ref = None
+        if (
+            self._astar_result is not None
+            and self._astar_result.status == "optimal"
+            and self._astar_result.total_value > 0
+        ):
+            astar_ref = float(self._astar_result.total_value)
         self.canvas.plot_history(history, astar_ref)
         self.status_label.setText("Hoàn tất.")

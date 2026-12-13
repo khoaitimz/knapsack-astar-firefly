@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 import random
+import sys
 import tempfile
 import unittest
 
@@ -18,11 +19,14 @@ from core.dataset import (
     generate_dataset,
     load_dataset_csv,
     load_dataset_json,
+    save_dataset_csv,
     validate_problem,
 )
 from core.evaluation import (
     compute_upper_bound,
+    density_sort_key,
     evaluate_binary_solution,
+    finite_search_capacity,
     repair_solution,
 )
 from core.knapsack import (
@@ -30,6 +34,7 @@ from core.knapsack import (
     KnapsackProblem,
     SolutionResult,
     VALID_SOLUTION_STATUSES,
+    totals_are_reportable,
 )
 
 
@@ -59,9 +64,16 @@ class TestItem(unittest.TestCase):
         with self.assertRaises(ValueError):
             Item(value=10.0, weight=float("nan"))
 
+    def test_numeric_strings_normalize_to_binary64(self) -> None:
+        for field in ("value", "weight"):
+            with self.subTest(field=field):
+                item = Item(**{"value": 0.0, "weight": 1.0, field: "5"})
+                self.assertEqual(getattr(item, field), 5.0)
+                self.assertIs(type(getattr(item, field)), float)
+
     def test_invalid_numeric_inputs_raise_value_error(self) -> None:
         for field in ("value", "weight"):
-            for value in (None, "5", True, float("nan"), float("inf"), -float("inf")):
+            for value in (None, "invalid", True, float("nan"), float("inf"), -float("inf")):
                 with self.subTest(field=field, value=value):
                     kwargs = {"value": 0.0, "weight": 1.0, field: value}
                     with self.assertRaises(ValueError):
@@ -72,6 +84,20 @@ class TestItem(unittest.TestCase):
         self.assertEqual(item.density, 0.0)
         with self.assertRaises(FrozenInstanceError):
             item.value = 1.0
+
+    def test_density_ratio_preserves_order_when_float_overflows(self) -> None:
+        overflow = Item(value=1e210, weight=1e-100)
+        larger = Item(value=1e200, weight=1e-200)
+        smaller = Item(value=1e150, weight=1e-210)
+        self.assertEqual(overflow.density, math.inf)
+        self.assertEqual(larger.density, math.inf)
+        self.assertGreater(density_sort_key(larger), density_sort_key(overflow))
+        self.assertGreater(density_sort_key(smaller), density_sort_key(overflow))
+        underflow_high = Item(value=1e-150, weight=1e200)
+        underflow_low = Item(value=1e-200, weight=1e190)
+        self.assertEqual(underflow_high.density, 0.0)
+        self.assertEqual(underflow_low.density, 0.0)
+        self.assertGreater(density_sort_key(underflow_high), density_sort_key(underflow_low))
 
     def test_non_string_id_raises(self) -> None:
         with self.assertRaises(ValueError):
@@ -127,11 +153,16 @@ class TestKnapsackProblem(unittest.TestCase):
         )
         self.assertEqual(problem[0].id, "item_0")
 
+    def test_numeric_string_capacity_normalizes_to_binary64(self) -> None:
+        problem = KnapsackProblem(items=[Item(value=1.0, weight=1.0)], capacity="1")
+        self.assertEqual(problem.capacity, 1.0)
+        self.assertIs(type(problem.capacity), float)
+
     def test_invalid_inputs_raise_value_error(self) -> None:
         for items in (None, 1, "invalid", [None], [{"value": 1, "weight": 1}]):
             with self.subTest(items=items), self.assertRaises(ValueError):
                 KnapsackProblem(items=items, capacity=1.0)
-        for capacity in (None, "1", True, float("nan")):
+        for capacity in (None, "invalid", True, float("nan")):
             with self.subTest(capacity=capacity), self.assertRaises(ValueError):
                 KnapsackProblem(items=[Item(value=1.0, weight=1.0)], capacity=capacity)
         with self.assertRaises(ValueError):
@@ -359,6 +390,19 @@ class TestEvaluation(unittest.TestCase):
         self.assertEqual(repaired, [0, 0])
         self.assertEqual(evaluate_binary_solution(problem, repaired), (0.0, 0.0, True))
 
+    def test_evaluation_reports_overflowing_value_sum_as_infinity(self) -> None:
+        problem = KnapsackProblem(
+            [Item(value=1e308, weight=1.0), Item(value=1e308, weight=1.0)],
+            capacity=2.0,
+        )
+        value, weight, feasible = evaluate_binary_solution(problem, [1, 1])
+        self.assertEqual(value, math.inf)
+        self.assertEqual(weight, 2.0)
+        self.assertTrue(feasible)
+        self.assertFalse(totals_are_reportable(value, weight))
+        empty = evaluate_binary_solution(problem, [0, 0])
+        self.assertEqual(empty, (0.0, 0.0, True))
+
     def test_evaluation_and_repair_handle_overflowing_weight_sum(self) -> None:
         problem = KnapsackProblem(
             [Item(value=1.0, weight=1e308), Item(value=1.0, weight=1e308)], capacity=1e308,
@@ -410,6 +454,40 @@ class TestEvaluation(unittest.TestCase):
         ):
             with self.subTest(order=order), self.assertRaises(ValueError):
                 compute_upper_bound(self.problem, 0, 20.0, order)
+
+    def test_upper_bound_not_below_feasible_decimal_completion(self) -> None:
+        problem = KnapsackProblem(
+            [Item(4.4, 1.2), Item(5.9, 0.7), Item(4.3, 1.9)],
+            capacity=3.8,
+        )
+        bits = [1, 1, 1]
+        value, weight, feasible = evaluate_binary_solution(problem, bits)
+        self.assertTrue(feasible)
+        self.assertEqual(weight, math.fsum(item.weight for item in problem.items))
+        bound = compute_upper_bound(problem, 0, problem.capacity)
+        self.assertGreaterEqual(bound, value)
+
+    def test_upper_bound_uses_exact_density_order_on_overflow_ratios(self) -> None:
+        problem = KnapsackProblem(
+            [Item(1e210, 1e-100), Item(1e150, 1e-210), Item(1e200, 1e-200)],
+            capacity=1e-200,
+        )
+        bound = compute_upper_bound(problem, 0, problem.capacity)
+        self.assertGreaterEqual(bound, 1e200)
+
+    def test_finite_search_capacity_stays_finite_at_float_max(self) -> None:
+        capacity = sys.float_info.max
+        search = finite_search_capacity(capacity, 1)
+        self.assertTrue(math.isfinite(search))
+        self.assertGreaterEqual(search, capacity)
+        self.assertEqual(
+            compute_upper_bound(
+                KnapsackProblem([Item(1.0, 1.0)], capacity),
+                0,
+                search,
+            ),
+            1.0,
+        )
 
     def test_upper_bound_dominates_every_discrete_completion(self) -> None:
         # Integer data and half-integer capacities keep the oracle exact in float.
@@ -585,6 +663,39 @@ class TestDatasetIO(unittest.TestCase):
         self.assertEqual(problem.name, "tiny")
         self.assertEqual(problem.capacity, 0.002)
         self.assertEqual([item.id for item in problem.items], ["item_0", "item_1"])
+
+    def test_csv_round_trip_preserves_hash_space_unicode_and_quoted_ids(self) -> None:
+        problem = KnapsackProblem(
+            items=[
+                Item(value=1.0, weight=1.0, id="normal"),
+                Item(value=2.0, weight=1.0, id="#valid"),
+                Item(value=3.0, weight=1.0, id="has space"),
+                Item(value=4.0, weight=1.0, id="vật_phẩm"),
+                Item(value=5.0, weight=1.0, id='say "hi", please'),
+            ],
+            capacity=10.0,
+            name="csv_ids",
+        )
+        path = str(self.directory / "round_trip.csv")
+        save_dataset_csv(problem, path)
+        loaded = load_dataset_csv(path)
+        self.assertEqual([item.id for item in loaded.items], [item.id for item in problem.items])
+        self.assertEqual([item.value for item in loaded.items], [item.value for item in problem.items])
+        self.assertEqual([item.weight for item in loaded.items], [item.weight for item in problem.items])
+        self.assertEqual(loaded.capacity, problem.capacity)
+
+    def test_csv_hash_id_is_not_treated_as_comment(self) -> None:
+        path = self.write_dataset(
+            "hash_id.csv",
+            "# capacity: 3.0\n"
+            "# note: preamble only\n"
+            "id,value,weight\n"
+            "#valid,1.0,1.0\n"
+            "normal,2.0,1.0\n",
+        )
+        problem = load_dataset_csv(path)
+        self.assertEqual(problem.capacity, 3.0)
+        self.assertEqual([item.id for item in problem.items], ["#valid", "normal"])
 
     def test_csv_handles_bom_comments_reordered_columns_and_quoted_ids(self) -> None:
         path = self.write_dataset(

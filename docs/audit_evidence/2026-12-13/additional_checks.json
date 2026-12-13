@@ -1,0 +1,106 @@
+{
+  "seed": 20261213,
+  "commit": "78164e0",
+  "astar_normal_cases": {
+    "checked": 1006,
+    "matched": 1005,
+    "failures": [
+      {
+        "category": "decimal",
+        "items": [
+          [
+            2.6,
+            0.4
+          ],
+          [
+            4.6,
+            2.7
+          ],
+          [
+            4.5,
+            2.0
+          ],
+          [
+            6.4,
+            2.6
+          ],
+          [
+            8.0,
+            3.0
+          ],
+          [
+            6.1,
+            1.6
+          ],
+          [
+            5.4,
+            0.2
+          ],
+          [
+            2.9,
+            1.0
+          ],
+          [
+            4.9,
+            0.3
+          ]
+        ],
+        "capacity": 7.4,
+        "actual": 29.9,
+        "expected": 29.900000000000002,
+        "actual_bits": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "expected_bits": [
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1
+        ],
+        "status": "optimal"
+      }
+    ]
+  },
+  "algorithm_regressions": [
+    {
+      "name": "mixed_value_precision",
+      "expected": 1.0000000000000002e+16,
+      "actual": 1e+16,
+      "status": "optimal",
+      "matches": false
+    },
+    {
+      "name": "density_overflow",
+      "expected": 1e+200,
+      "actual": 1e+150,
+      "status": "optimal",
+      "matches": false
+    },
+    {
+      "name": "density_underflow",
+      "expected": 1e-150,
+      "actual": 1e-200,
+      "status": "optimal",
+      "matches": false
+    }
+  ],
+  "firefly_feasibility": {
+    "runs": 200,
+    "accepted_solutions": 14178,
+    "final_solutions_verified": 200,
+    "violations": 0
+  }
+}

@@ -6,10 +6,13 @@ Responsible member: TV4
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import statistics
 import sys
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +28,81 @@ import matplotlib.pyplot as plt
 from algorithms.astar import solve_astar
 from algorithms.firefly import FireflyConfig, solve_firefly
 from core.dataset import generate_dataset
-from core.knapsack import Item, KnapsackProblem
+from core.knapsack import Item, KnapsackProblem, SolutionResult, require_int, require_problem, _validate_number
 
 DEFAULT_RESULTS_DIR = PROJECT_ROOT / "experiments" / "results"
 
 SCENARIO_SIZES = (10, 15, 20, 30, 50, 100, 200)
+
+
+def problem_fingerprint(problem: KnapsackProblem) -> str:
+    """Versioned content ID; names are labels, item order and IDs are data.
+
+    Hex floats encode the exact numeric inputs without decimal rounding;
+    equivalent integer/float inputs have the same encoding.
+    """
+    require_problem(problem)
+    payload = [
+        "knapsack-v1",
+        float(problem.capacity).hex(),
+        [[item.id, float(item.value).hex(), float(item.weight).hex()]
+         for item in problem.items],
+    ]
+    encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def validate_solver_result(
+    problem: KnapsackProblem, result: SolutionResult, algorithm: str,
+) -> tuple[float, float]:
+    """Independently verify a result before recording it; reject invalid runs.
+
+    This verifies feasibility and consistency, not a proof of global optimality.
+    Status must belong to the solver's contract; only A* may claim optimal.
+    """
+    require_problem(problem)
+    if not isinstance(result, SolutionResult):
+        raise ValueError(f"{algorithm}: expected SolutionResult.")
+    bits = result.binary_vector
+    if not isinstance(bits, list) or len(bits) != problem.num_items or any(
+        type(bit) is not int or bit not in (0, 1) for bit in bits
+    ):
+        raise ValueError(f"{algorithm}: invalid binary_vector.")
+    indices = result.selected_indices
+    if not isinstance(indices, list) or any(
+        type(index) is not int or not 0 <= index < problem.num_items for index in indices
+    ):
+        raise ValueError(f"{algorithm}: invalid selected_indices.")
+    if len(set(indices)) != len(indices) or set(indices) != {
+        index for index, bit in enumerate(bits) if bit
+    }:
+        raise ValueError(f"{algorithm}: selected_indices do not match binary_vector.")
+    selected = [item for item, bit in zip(problem.items, bits) if bit]
+    try:
+        value = math.fsum(item.value for item in selected)
+        weight = math.fsum(item.weight for item in selected)
+    except OverflowError as exc:
+        raise ValueError(f"{algorithm}: recomputed totals overflow.") from exc
+    for name, reported, computed in (
+        ("total_value", result.total_value, value),
+        ("total_weight", result.total_weight, weight),
+    ):
+        _validate_number(reported, name)
+        _validate_number(computed, f"recomputed {name}")
+        if reported != computed:
+            raise ValueError(f"{algorithm}: {name} differs from recomputed total.")
+    if type(result.is_feasible) is not bool or result.is_feasible != (weight <= problem.capacity):
+        raise ValueError(f"{algorithm}: is_feasible contradicts capacity check.")
+    if not result.is_feasible:
+        raise ValueError(f"{algorithm}: infeasible result cannot enter benchmark statistics.")
+    allowed = {
+        "astar": {"optimal", "time_limit", "max_expanded"},
+        "firefly": {"max_iter", "time_limit"},
+    }
+    if result.algorithm_name != algorithm or not isinstance(result.status, str) or result.status not in allowed.get(algorithm, set()):
+        raise ValueError(f"{algorithm}: invalid algorithm_name or status.")
+    _validate_number(result.execution_time_ms, "execution_time_ms")
+    return value, weight
 
 
 def run_benchmark(
@@ -42,29 +115,37 @@ def run_benchmark(
     """Runs comparative benchmark between A* Search and Firefly Algorithm."""
     if not problems:
         raise ValueError("Benchmark problems list cannot be empty.")
-    if fa_runs < 1:
-        raise ValueError(f"fa_runs must be >= 1, got {fa_runs}")
+    require_int(fa_runs, "fa_runs", minimum=1)
+    _validate_number(astar_time_limit_sec, "astar_time_limit_sec", positive=True)
+    require_int(astar_max_expanded_nodes, "astar_max_expanded_nodes", minimum=1)
+    for problem in problems:
+        require_problem(problem)
 
     if firefly_config is None:
         firefly_config = FireflyConfig()
+    elif not isinstance(firefly_config, FireflyConfig):
+        raise ValueError("firefly_config must be a FireflyConfig instance.")
 
     records: list[dict[str, float | int | str | bool]] = []
 
     for prob in problems:
+        problem_id = problem_fingerprint(prob)
         astar_res = solve_astar(
             problem=prob,
             time_limit_sec=astar_time_limit_sec,
             max_expanded_nodes=astar_max_expanded_nodes,
         )
+        astar_value, astar_weight = validate_solver_result(prob, astar_res, "astar")
         records.append(
             {
+                "problem_id": problem_id,
                 "problem_name": prob.name,
                 "num_items": prob.num_items,
                 "capacity": prob.capacity,
                 "algorithm": "astar",
                 "run_id": 0,
-                "total_value": astar_res.total_value,
-                "total_weight": astar_res.total_weight,
+                "total_value": astar_value,
+                "total_weight": astar_weight,
                 "is_feasible": astar_res.is_feasible,
                 "execution_time_ms": astar_res.execution_time_ms,
                 "status": astar_res.status,
@@ -92,16 +173,18 @@ def run_benchmark(
                 seed=run_seed,
             )
             fa_res = solve_firefly(problem=prob, config=run_cfg)
+            fa_value, fa_weight = validate_solver_result(prob, fa_res, "firefly")
             history = fa_res.metrics.get("convergence_history", [])
             records.append(
                 {
+                    "problem_id": problem_id,
                     "problem_name": prob.name,
                     "num_items": prob.num_items,
                     "capacity": prob.capacity,
                     "algorithm": "firefly",
                     "run_id": run_idx,
-                    "total_value": fa_res.total_value,
-                    "total_weight": fa_res.total_weight,
+                    "total_value": fa_value,
+                    "total_weight": fa_weight,
                     "is_feasible": fa_res.is_feasible,
                     "execution_time_ms": fa_res.execution_time_ms,
                     "status": fa_res.status,
@@ -121,24 +204,31 @@ def _group_records(
 ) -> dict[str, dict[str, list[dict[str, float | int | str | bool]]]]:
     grouped: dict[str, dict[str, list[dict[str, float | int | str | bool]]]] = {}
     for row in records:
-        name = str(row["problem_name"])
+        problem_id = row.get("problem_id")
+        if not isinstance(problem_id, str) or not problem_id:
+            raise ValueError("Benchmark records require problem_id; regenerate legacy records without content IDs.")
         algo = str(row["algorithm"])
-        grouped.setdefault(name, {}).setdefault(algo, []).append(row)
+        grouped.setdefault(problem_id, {}).setdefault(algo, []).append(row)
     return grouped
 
 
 def summarize_benchmark(
     records: list[dict[str, float | int | str | bool]],
-) -> list[dict[str, float | int | str | bool]]:
-    summaries: list[dict[str, float | int | str | bool]] = []
+) -> list[dict[str, float | int | str | bool | None]]:
+    summaries: list[dict[str, float | int | str | bool | None]] = []
     grouped = _group_records(records)
-    for name, by_algo in grouped.items():
+    for problem_id, by_algo in grouped.items():
         astar_rows = by_algo.get("astar", [])
         fa_rows = by_algo.get("firefly", [])
-        if not astar_rows:
+        if not astar_rows and not fa_rows:
             continue
-        astar = astar_rows[0]
-        astar_value = float(astar["total_value"])
+        for row in astar_rows + fa_rows:
+            if row.get("is_feasible") is not True:
+                raise ValueError("Infeasible benchmark records cannot enter gap statistics.")
+            _validate_number(row["total_value"], "total_value")
+        astar = next((row for row in astar_rows if row["status"] == "optimal"),
+                     astar_rows[0] if astar_rows else fa_rows[0])
+        astar_value = float(astar["total_value"]) if astar_rows else None
         fa_values = [float(r["total_value"]) for r in fa_rows]
         fa_times = [float(r["execution_time_ms"]) for r in fa_rows]
         fa_best = max(fa_values) if fa_values else 0.0
@@ -146,18 +236,22 @@ def summarize_benchmark(
         fa_std = statistics.pstdev(fa_values) if len(fa_values) > 1 else 0.0
         fa_time_mean = statistics.fmean(fa_times) if fa_times else 0.0
         fa_time_std = statistics.pstdev(fa_times) if len(fa_times) > 1 else 0.0
-        if astar["status"] == "optimal" and astar_value > 0.0:
+        proven = bool(astar_rows) and astar["status"] == "optimal"
+        gap = None
+        if proven and astar_value is not None and astar_value > 0.0 and fa_values:
             gap = (astar_value - fa_mean) / astar_value * 100.0
-        else:
-            gap = math.nan
+        difference = None
+        if not proven and astar_value is not None and astar_value > 0.0 and fa_values:
+            difference = (astar_value - fa_mean) / astar_value * 100.0
         summaries.append(
             {
-                "problem_name": name,
+                "problem_id": problem_id,
+                "problem_name": str(astar["problem_name"]),
                 "num_items": int(astar["num_items"]),
                 "capacity": float(astar["capacity"]),
                 "astar_value": astar_value,
-                "astar_time_ms": float(astar["execution_time_ms"]),
-                "astar_status": str(astar["status"]),
+                "astar_time_ms": float(astar["execution_time_ms"]) if astar_rows else None,
+                "astar_status": str(astar["status"]) if astar_rows else "unavailable",
                 "astar_expanded_nodes": int(astar.get("expanded_nodes", 0)),
                 "fa_runs": len(fa_rows),
                 "fa_best": fa_best,
@@ -165,8 +259,10 @@ def summarize_benchmark(
                 "fa_std": fa_std,
                 "fa_time_mean_ms": fa_time_mean,
                 "fa_time_std_ms": fa_time_std,
-                "optimality_gap_pct": gap if not math.isnan(gap) else -1.0,
-                "gap_available": not math.isnan(gap),
+                "reference_kind": "optimal" if proven else ("best_known" if astar_rows else "unavailable"),
+                "best_known_difference_pct": difference,
+                "optimality_gap_pct": gap,
+                "gap_available": gap is not None,
             }
         )
     return summaries
@@ -174,7 +270,7 @@ def summarize_benchmark(
 
 def _save_plots(
     records: list[dict[str, float | int | str | bool]],
-    summaries: list[dict[str, float | int | str | bool]],
+    summaries: list[dict[str, float | int | str | bool | None]],
     output_dir: Path,
 ) -> list[str]:
     paths: list[str] = []
@@ -185,14 +281,16 @@ def _save_plots(
     for row in summaries:
         by_n.setdefault(int(row["num_items"]), []).append(row)
     sizes = sorted(by_n)
-    astar_times = [statistics.fmean(float(r["astar_time_ms"]) for r in by_n[n]) for n in sizes]
+    astar_times = [statistics.fmean(float(r["astar_time_ms"]) for r in by_n[n] if r["astar_time_ms"] is not None)
+                   if any(r["astar_time_ms"] is not None for r in by_n[n]) else math.nan for n in sizes]
     fa_times = [statistics.fmean(float(r["fa_time_mean_ms"]) for r in by_n[n]) for n in sizes]
-    astar_values = [statistics.fmean(float(r["astar_value"]) for r in by_n[n]) for n in sizes]
+    astar_values = [statistics.fmean(float(r["astar_value"]) for r in by_n[n] if r["astar_value"] is not None)
+                    if any(r["astar_value"] is not None for r in by_n[n]) else math.nan for n in sizes]
     fa_values = [statistics.fmean(float(r["fa_mean"]) for r in by_n[n]) for n in sizes]
     gaps = []
     for n in sizes:
         usable = [float(r["optimality_gap_pct"]) for r in by_n[n] if r.get("gap_available")]
-        gaps.append(statistics.fmean(usable) if usable else 0.0)
+        gaps.append(statistics.fmean(usable) if usable else math.nan)
 
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(sizes, astar_times, marker="o", label="A*")
@@ -260,47 +358,45 @@ def export_benchmark_results(
     records: list[dict[str, float | int | str | bool]],
     output_dir: str = "experiments/results",
 ) -> dict[str, str]:
-    """Exports benchmark records to CSV, JSON, summary tables, and comparison plots."""
+    """Publish a complete, isolated run bundle without overwriting prior exports.
+
+    Empty runs contain two empty CSV files and two JSON arrays ([]), no PNGs.
+    A failed export raises without publishing a run directory.
+    """
+    summaries = summarize_benchmark(records)
     out_path = Path(output_dir)
     if not out_path.is_absolute():
         out_path = PROJECT_ROOT / out_path
     out_path.mkdir(parents=True, exist_ok=True)
-
-    csv_path = out_path / "benchmark_records.csv"
-    json_path = out_path / "benchmark_records.json"
-    summary_csv = out_path / "benchmark_summary.csv"
-    summary_json = out_path / "benchmark_summary.json"
-
-    if records:
-        fieldnames = list(records[0].keys())
-        with csv_path.open("w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(records)
-    else:
-        csv_path.write_text("", encoding="utf-8")
-
-    with json_path.open("w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2)
-
-    summaries = summarize_benchmark(records)
-    if summaries:
-        with summary_csv.open("w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(summaries[0].keys()))
-            writer.writeheader()
-            writer.writerows(summaries)
-    with summary_json.open("w", encoding="utf-8") as f:
-        json.dump(summaries, f, indent=2)
-
-    plot_paths = _save_plots(records, summaries, out_path)
-    result = {
-        "csv_path": str(csv_path),
-        "json_path": str(json_path),
-        "summary_csv_path": str(summary_csv),
-        "summary_json_path": str(summary_json),
+    run_path = out_path / f"run-{uuid.uuid4().hex}"
+    filenames = {
+        "csv_path": "benchmark_records.csv",
+        "json_path": "benchmark_records.json",
+        "summary_csv_path": "benchmark_summary.csv",
+        "summary_json_path": "benchmark_summary.json",
     }
+
+    # Stage on the same filesystem so rename publishes the entire bundle at once.
+    # The context removes only this invocation's temporary files on failure.
+    with tempfile.TemporaryDirectory(prefix=".export-", dir=out_path) as temporary:
+        staging = Path(temporary)
+        for rows, csv_key, json_key in (
+            (records, "csv_path", "json_path"),
+            (summaries, "summary_csv_path", "summary_json_path"),
+        ):
+            with (staging / filenames[csv_key]).open("w", encoding="utf-8", newline="") as f:
+                if rows:
+                    writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+                    writer.writeheader()
+                    writer.writerows(rows)
+            with (staging / filenames[json_key]).open("w", encoding="utf-8") as f:
+                json.dump(rows, f, indent=2)
+        plot_paths = _save_plots(records, summaries, staging)
+        staging.rename(run_path)
+
+    result = {key: str(run_path / filename) for key, filename in filenames.items()}
     if plot_paths:
-        result["plot_dir"] = str(out_path)
+        result["plot_dir"] = str(run_path)
     return result
 
 

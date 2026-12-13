@@ -1,0 +1,129 @@
+{
+  "commit": "78164e0",
+  "environment": {
+    "python": "3.12.7",
+    "PySide6": "6.12.1",
+    "matplotlib": "3.11.2",
+    "pytest": "9.2.0",
+    "Qt_platform": "offscreen"
+  },
+  "existing_tests": {
+    "passed": 89,
+    "failed": 1,
+    "subtests_passed": 614,
+    "failure": "tests/test_firefly.py::TestFireflyInterface::test_time_limit_stops_repeated_repair",
+    "integration_tests_passed": 6
+  },
+  "verified": {
+    "input_core_solver_result_paths": 24,
+    "same_result_fields": true,
+    "input_unchanged": true,
+    "GUI_modes": [
+      "astar",
+      "firefly",
+      "compare"
+    ],
+    "solver_calls_off_main_thread": true,
+    "GUI_callbacks_on_main_thread": true,
+    "busy_solver_GUI_timer_ticks": 29,
+    "busy_solver_max_timer_gap_ms": 38.7356,
+    "benchmark_seed_forwarding": [
+      100,
+      101
+    ],
+    "exported_files": [
+      "benchmark_records.csv",
+      "benchmark_records.json",
+      "benchmark_summary.csv",
+      "benchmark_summary.json",
+      "runtime_vs_n.png",
+      "quality_vs_n.png",
+      "optimality_gap_vs_n.png",
+      "fa_convergence_endpoint.png"
+    ],
+    "successful_fresh_import_orders": 3,
+    "explicit_circular_imports": []
+  },
+  "findings": [
+    {
+      "name": "Dataset replacement during active solver",
+      "source": "gui/main_window.py:325,393,523",
+      "reproduction": "Start a 4-item problem, click generate a 1-item problem before completion, then receive the old result.",
+      "observed": "ValueError: Binary vector length (4) must match problem items (1)"
+    },
+    {
+      "name": "Window close while worker active",
+      "source": "gui/main_window.py:137,369",
+      "reproduction": "Start a worker, close the last visible window while it is still running.",
+      "observed": "QThread: Destroyed while thread is still running",
+      "exit_code": 134
+    },
+    {
+      "name": "Overlapping public run_solver calls",
+      "source": "gui/main_window.py:332,369",
+      "observed": "Two simultaneous calls create two concurrently running workers."
+    },
+    {
+      "name": "Completed workers retained",
+      "source": "gui/main_window.py:379",
+      "observed": "Five sequential runs retain five child SolverWorker objects until the window is destroyed."
+    },
+    {
+      "name": "Capacity changes through GUI",
+      "source": "gui/main_window.py:190,325,428",
+      "examples": [
+        {
+          "loaded": 0.0001,
+          "passed_to_solver": 0.01
+        },
+        {
+          "loaded": 1000000000000.0,
+          "passed_to_solver": 1000000000.0
+        },
+        {
+          "loaded": 0.123456789,
+          "passed_to_solver": 0.1235
+        }
+      ]
+    },
+    {
+      "name": "Add row button signal mismatch",
+      "source": "gui/main_window.py:184,410",
+      "observed": "New item id is the string False."
+    },
+    {
+      "name": "Partial comparison lost on failure",
+      "source": "gui/main_window.py:81",
+      "observed": "If Firefly raises after A* succeeds, GUI receives an error and retains neither result."
+    },
+    {
+      "name": "Benchmark trusts invalid totals",
+      "source": "experiments/benchmark.py:59",
+      "observed": {
+        "reported_value": 999.0,
+        "actual_vector_value": 39.0
+      }
+    },
+    {
+      "name": "Benchmark groups distinct problems by name",
+      "source": "experiments/benchmark.py:119",
+      "observed": {
+        "problems": 2,
+        "summaries": 1,
+        "gap_percent": -229.48717948717947
+      }
+    },
+    {
+      "name": "No GUI to benchmark pipeline",
+      "observed": "GUI does not invoke run_benchmark/export_benchmark_results; benchmark runs solvers independently."
+    },
+    {
+      "name": "Exception handling differs by entry point",
+      "observed": "Worker sends message text; CLI catches ValueError/OSError; benchmark propagates exceptions; GUI rendering exceptions can remain uncaught."
+    },
+    {
+      "name": "Eager package imports",
+      "observed": "Import algorithms.astar loads Firefly and NumPy; import experiments loads Matplotlib and pyplot."
+    }
+  ]
+}

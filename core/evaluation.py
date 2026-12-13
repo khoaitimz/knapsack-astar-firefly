@@ -10,9 +10,52 @@ This module provides:
 from __future__ import annotations
 
 from collections.abc import Iterable
+from fractions import Fraction
 import math
+import sys
 
-from core.knapsack import KnapsackProblem
+from dataclasses import dataclass
+from core.numerical import CONTRACT_VERSION, MAX_FINITE_EXACT, round_binary64
+from core.knapsack import Item, KnapsackProblem, require_problem
+
+
+@dataclass(frozen=True)
+class ExactEvaluation:
+    """Authoritative v2 evaluation; projections never determine objective order.
+
+    A weight projection may be infinity for an infeasible vector. Unlike a
+    solver result, this object must also describe arbitrary infeasible vectors.
+    """
+
+    objective_exact: Fraction
+    weight_exact: Fraction
+    is_feasible: bool
+    contract_version: str = CONTRACT_VERSION
+
+    @property
+    def objective_range(self) -> str:
+        return "finite" if self.objective_exact <= MAX_FINITE_EXACT else "out_of_range"
+
+    @property
+    def total_value(self) -> float | None:
+        return round_binary64(self.objective_exact) if self.objective_range == "finite" else None
+
+    @property
+    def total_weight(self) -> float | None:
+        rounded = round_binary64(self.weight_exact)
+        return rounded if math.isfinite(rounded) else None
+
+
+def evaluate_binary_solution_exact(
+    problem: KnapsackProblem,
+    binary_vector: list[int] | tuple[int, ...],
+) -> ExactEvaluation:
+    """Exact sums of normalized binary64; feasibility is RN64(weight) <= C."""
+    _validate_binary_vector(problem, binary_vector)
+    selected = [item for bit, item in zip(binary_vector, problem.items) if bit]
+    value = sum((Fraction(item.value) for item in selected), Fraction(0))
+    weight = sum((Fraction(item.weight) for item in selected), Fraction(0))
+    return ExactEvaluation(value, weight, round_binary64(weight) <= problem.capacity)
 
 
 def _sum_nonnegative(values: Iterable[float]) -> float:
@@ -21,6 +64,52 @@ def _sum_nonnegative(values: Iterable[float]) -> float:
         return math.fsum(values)
     except OverflowError:
         return math.inf
+
+
+def density_sort_key(item: Item) -> Fraction:
+    """Exact density for ordering; never collapses distinct ratios to inf or 0."""
+    return item.density_ratio
+
+
+def finite_search_capacity(capacity: float, n_items: int) -> float:
+    """Finite capacity used internally by A* so sequential weight adds cannot
+    discard a selection that core would accept via ``math.fsum``.
+
+    Adds at most ``n_items * ulp(capacity)`` without leaving the finite range.
+    Does not change the published feasibility rule (original capacity, fsum).
+    """
+    if type(n_items) is not int or n_items < 0:
+        raise ValueError(f"n_items must be a non-negative int, got {n_items!r}")
+    try:
+        valid = not isinstance(capacity, bool) and math.isfinite(capacity) and capacity > 0.0
+    except (TypeError, ValueError, OverflowError):
+        valid = False
+    if not valid:
+        raise ValueError(f"capacity must be a positive finite number, got {capacity!r}")
+    if n_items == 0:
+        return capacity
+    margin = n_items * math.ulp(capacity)
+    if not math.isfinite(margin):
+        return sys.float_info.max
+    room = sys.float_info.max - capacity
+    if margin > room:
+        return sys.float_info.max
+    return capacity + margin
+
+
+def _fraction_to_float_up(quantity: Fraction) -> float:
+    """Smallest finite float >= quantity, or +inf if that exceeds the float range."""
+    if quantity <= 0:
+        return 0.0
+    try:
+        nearest = float(quantity)
+    except OverflowError:
+        return math.inf
+    if not math.isfinite(nearest):
+        return math.inf
+    if Fraction(nearest) < quantity:
+        return math.nextafter(nearest, math.inf)
+    return nearest
 
 
 def evaluate_binary_solution(
@@ -41,24 +130,25 @@ def evaluate_binary_solution(
         ValueError: If problem is not a KnapsackProblem, or vector type, length,
             or integer bits are invalid.
     """
-    if not isinstance(problem, KnapsackProblem):
-        raise ValueError("problem must be a KnapsackProblem instance.")
+    _validate_binary_vector(problem, binary_vector)
+    selected = [item for bit, item in zip(binary_vector, problem.items) if bit == 1]
+    total_value = _sum_nonnegative(item.value for item in selected)
+    total_weight = _sum_nonnegative(item.weight for item in selected)
+    is_feasible = total_weight <= problem.capacity
+    return total_value, total_weight, is_feasible
+
+
+def _validate_binary_vector(problem, binary_vector) -> None:
+    require_problem(problem)
     if not isinstance(binary_vector, (list, tuple)):
         raise ValueError("binary_vector must be a list or tuple of integer bits.")
     if len(binary_vector) != problem.num_items:
         raise ValueError(
             f"Binary vector length ({len(binary_vector)}) must match problem items ({problem.num_items})"
         )
-
     for bit in binary_vector:
         if type(bit) is not int or bit not in (0, 1):
             raise ValueError(f"Binary vector elements must be 0 or 1, encountered {bit!r}")
-
-    selected = [item for bit, item in zip(binary_vector, problem.items) if bit == 1]
-    total_value = _sum_nonnegative(item.value for item in selected)
-    total_weight = _sum_nonnegative(item.weight for item in selected)
-    is_feasible = total_weight <= problem.capacity
-    return total_value, total_weight, is_feasible
 
 
 def repair_solution(
@@ -96,7 +186,7 @@ def repair_solution(
     # Tie-break with higher weight first to shed capacity rapidly
     active_indices = [idx for idx, bit in enumerate(repaired) if bit == 1]
     active_indices.sort(
-        key=lambda idx: (problem[idx].density, -problem[idx].weight)
+        key=lambda idx: (density_sort_key(problem[idx]), -problem[idx].weight)
     )
 
     # Find the shortest removal prefix whose remaining weight fits. Re-summing
@@ -145,8 +235,7 @@ def compute_upper_bound(
         ValueError: If problem, integer start_index, finite remaining_capacity,
             or the supplied permutation/order is invalid.
     """
-    if not isinstance(problem, KnapsackProblem):
-        raise ValueError("problem must be a KnapsackProblem instance.")
+    require_problem(problem)
     if type(start_index) is not int or not 0 <= start_index <= problem.num_items:
         raise ValueError(
             f"start_index must be between 0 and {problem.num_items}, got {start_index}"
@@ -163,7 +252,7 @@ def compute_upper_bound(
         sorted_indices = tuple(
             sorted(
                 range(problem.num_items),
-                key=lambda idx: problem[idx].density,
+                key=lambda idx: density_sort_key(problem[idx]),
                 reverse=True,
             )
         )
@@ -176,7 +265,7 @@ def compute_upper_bound(
         ):
             raise ValueError("sorted_indices must be a tuple containing each item index exactly once.")
         if any(
-            problem[left].density < problem[right].density
+            density_sort_key(problem[left]) < density_sort_key(problem[right])
             for left, right in zip(sorted_indices, sorted_indices[1:])
         ):
             raise ValueError("sorted_indices must be sorted by descending density.")
@@ -184,21 +273,20 @@ def compute_upper_bound(
     if remaining_capacity <= 0.0 or start_index == problem.num_items:
         return 0.0
 
-    gains: list[float] = []
-    rem_cap = remaining_capacity
+    rem_cap = Fraction(remaining_capacity)
+    gain = Fraction(0)
 
     for k in range(start_index, len(sorted_indices)):
-        item_idx = sorted_indices[k]
-        item = problem[item_idx]
-
-        if item.weight <= rem_cap:
-            rem_cap -= item.weight
-            gains.append(item.value)
-            if rem_cap <= 0.0:
+        item = problem[sorted_indices[k]]
+        weight = Fraction(item.weight)
+        value = Fraction(item.value)
+        if weight <= rem_cap:
+            rem_cap -= weight
+            gain += value
+            if rem_cap <= 0:
                 break
         else:
-            # Fractional take of the critical item
-            gains.append((rem_cap / item.weight) * item.value)
+            gain += (rem_cap / weight) * value
             break
 
-    return _sum_nonnegative(gains)
+    return _fraction_to_float_up(gain)
