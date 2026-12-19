@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "knapsack-astar-firefly"
+version = "0.1.0"
+description = "0/1 Knapsack solver with A* Search and Firefly Algorithm"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[project.optional-dependencies]
+full = [
+    "matplotlib>=3.7.0",
+    "numpy>=1.24.0",
+    "PySide6>=6.5.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.3.0",
+]
+build = [
+    "pyinstaller>=6.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["algorithms*", "core*", "experiments*", "gui*"]

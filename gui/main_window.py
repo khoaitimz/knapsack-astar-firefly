@@ -55,8 +55,10 @@ def _format_capacity(value: float) -> str:
 
 def comparison_lines(astar: SolutionResult, firefly: SolutionResult) -> list[str]:
     """Labels for A* vs Firefly. Optimality gap only if A* is proven optimal."""
-    astar_value = float(astar.total_value)
-    firefly_value = float(firefly.total_value)
+    astar_value = astar.total_value
+    firefly_value = firefly.total_value
+    if astar_value is None or firefly_value is None:
+        return ["optimality_gap: không hiển thị được vì tổng giá trị vượt miền float."]
     proven = astar.status == "optimal" and astar.is_feasible
     if proven and astar_value > 0.0:
         gap = (astar_value - firefly_value) / astar_value * 100.0
@@ -369,8 +371,14 @@ class KnapsackMainWindow(QMainWindow):
         self.status_label = QLabel("Sẵn sàng.")
         self.run_btn = QPushButton("Chạy")
         self.run_btn.clicked.connect(self._on_run_clicked)
+        self.cancel_btn = QPushButton("Hủy")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self.cancel_solver)
+        actions = QHBoxLayout()
+        actions.addWidget(self.run_btn)
+        actions.addWidget(self.cancel_btn)
         cfg_layout.addWidget(self.status_label)
-        cfg_layout.addWidget(self.run_btn)
+        cfg_layout.addLayout(actions)
         left_layout.addWidget(cfg_group)
 
         right = QWidget()
@@ -425,7 +433,10 @@ class KnapsackMainWindow(QMainWindow):
             self._add_item_row(item.id, item.value, item.weight)
 
     def is_solver_busy(self) -> bool:
-        return self.worker is not None and self.worker.isRunning()
+        # Keep the job busy until the QThread.finished cleanup callback clears
+        # the reference. Native thread state can turn false before queued GUI
+        # terminal signals have been delivered.
+        return self.worker is not None
 
     def run_solver(self, algorithm: str) -> None:
         if self.problem is None or self.is_solver_busy() or self._closing:
@@ -434,9 +445,11 @@ class KnapsackMainWindow(QMainWindow):
 
     def cancel_solver(self) -> None:
         worker = self.worker
-        if worker is None or not worker.isRunning():
+        if worker is None or not worker.isRunning() or worker.isInterruptionRequested():
             return
         worker.requestInterruption()
+        self.cancel_btn.setEnabled(False)
+        self.status_label.setText("Đang hủy...")
 
     def _job_is_current(self, job_id: int | None = None) -> bool:
         if self._closing:
@@ -451,25 +464,25 @@ class KnapsackMainWindow(QMainWindow):
     def on_solver_finished(self, result: SolutionResult, job_id: int | None = None) -> None:
         if not self._job_is_current(job_id):
             return
+        self.cancel_btn.setEnabled(False)
         if result.algorithm_name == "astar":
             self._astar_result = result
             self._firefly_result = None
         else:
             self._firefly_result = result
         self._render_results()
-        self._set_running(False)
 
     def on_solver_error(self, message: str, job_id: int | None = None) -> None:
         if not self._job_is_current(job_id):
             return
-        self._set_running(False)
-        QMessageBox.critical(self, "Lỗi thuật toán", message)
+        self.cancel_btn.setEnabled(False)
         self.status_label.setText("Lỗi.")
+        QMessageBox.critical(self, "Lỗi thuật toán", message)
 
     def on_solver_cancelled(self, job_id: int | None = None) -> None:
         if not self._job_is_current(job_id):
             return
-        self._set_running(False)
+        self.cancel_btn.setEnabled(False)
         self.status_label.setText("Đã hủy.")
 
     def on_compare_finished(
@@ -480,7 +493,7 @@ class KnapsackMainWindow(QMainWindow):
     ) -> None:
         if not self._job_is_current(job_id):
             return
-        self._set_running(False)
+        self.cancel_btn.setEnabled(False)
         self._astar_result = astar_result
         self._firefly_result = firefly_result
         self._render_results()
@@ -513,6 +526,8 @@ class KnapsackMainWindow(QMainWindow):
         _LIVE_WORKERS.discard(worker)
         if self.worker is worker:
             self.worker = None
+            if not self._closing:
+                self._set_running(False)
         self._disconnect_worker(worker)
         worker.deleteLater()
 
@@ -547,6 +562,7 @@ class KnapsackMainWindow(QMainWindow):
         self.worker.cancelled.connect(self.on_solver_cancelled)
         self.worker.finished.connect(self._on_worker_thread_finished)
         self._set_running(True)
+        self.status_label.setText("Đang chạy...")
         self.worker.start()
 
     def _disconnect_worker(self, worker: SolverWorker) -> None:
@@ -579,6 +595,7 @@ class KnapsackMainWindow(QMainWindow):
 
     def _set_running(self, running: bool) -> None:
         self.run_btn.setEnabled(not running)
+        self.cancel_btn.setEnabled(running)
         self.load_json_btn.setEnabled(not running)
         self.load_csv_btn.setEnabled(not running)
         self.gen_btn.setEnabled(not running)
@@ -586,7 +603,6 @@ class KnapsackMainWindow(QMainWindow):
         self.del_item_btn.setEnabled(not running)
         self.items_table.setEnabled(not running)
         self.capacity_edit.setEnabled(not running)
-        self.status_label.setText("Đang chạy..." if running else "Hoàn tất.")
 
     def _on_capacity_edited(self) -> None:
         parsed = _parse_capacity_text(self.capacity_edit.text())
@@ -706,10 +722,11 @@ class KnapsackMainWindow(QMainWindow):
 
     def _format_result(self, result: SolutionResult, problem: KnapsackProblem) -> str:
         value, weight, feasible = evaluate_binary_solution(problem, result.binary_vector)
+        display_value = result.total_value if result.total_value is not None else "vượt miền float"
         lines = [
             f"Thuật toán: {result.algorithm_name}",
             f"status: {result.status}",
-            f"total_value: {result.total_value}",
+            f"total_value: {display_value}",
             f"total_weight / W: {result.total_weight} / {problem.capacity}",
             f"is_feasible: {result.is_feasible} (eval={feasible}, value={value}, weight={weight})",
             f"execution_time_ms: {result.execution_time_ms:.3f}",
@@ -767,11 +784,12 @@ class KnapsackMainWindow(QMainWindow):
         if self._firefly_result is not None:
             raw = self._firefly_result.metrics.get("convergence_history", [])
             if isinstance(raw, list):
-                history = [float(v) for v in raw]
+                history = [math.nan if v is None else float(v) for v in raw]
         astar_ref = None
         if (
             self._astar_result is not None
             and self._astar_result.status == "optimal"
+            and self._astar_result.total_value is not None
             and self._astar_result.total_value > 0
         ):
             astar_ref = float(self._astar_result.total_value)
