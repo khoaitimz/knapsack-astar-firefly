@@ -30,3 +30,13 @@ Thumbs.db
 # Benchmark temporary run dumps
 experiments/results/tmp_*
 experiments/results/*.tmp
+
+# uv and Windows packaging outputs
+.uv/
+uv-cache/
+*.spec.bak
+
+# Generated benchmark runs
+/experiments/results/run-*/
+/experiments/results/.export-*/
+/experiments/results/local_run/
