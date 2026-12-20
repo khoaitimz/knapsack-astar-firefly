@@ -76,18 +76,61 @@ Chi tiết cài đặt nằm trong [docs/INSTALLATION.md](docs/INSTALLATION.md).
 ## Cài đặt & chạy từ source trên macOS / Linux
 
 File `.bat` và `.exe` chỉ dùng cho Windows. Trên macOS (MacBook) hoặc Linux,
-mở Terminal tại thư mục gốc của repository và chạy bằng `uv` (khuyên dùng):
+mở Terminal tại thư mục gốc của repository. Quy trình khuyên dùng là dùng `uv`
+để cài đúng Python 3.12 và các dependency của dự án.
+
+Nếu chưa có `uv`, cài bằng lệnh sau. Sau khi trình cài đặt báo thành công, phải
+nạp `PATH` trong **chính cửa sổ Terminal hiện tại**:
 
 ```bash
-# Cài uv nếu chưa có: curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source "$HOME/.local/bin/env"
+```
+
+Nếu `uv` đã được cài nhưng Terminal báo `command not found: uv`, chỉ cần chạy:
+
+```bash
+source "$HOME/.local/bin/env"
+```
+
+Kiểm tra trước khi tiếp tục:
+
+```bash
+uv --version
+```
+
+Sau đó cài Python và đồng bộ môi trường:
+
+```bash
 uv python install 3.12
 uv sync --locked --all-extras --all-groups
+```
 
-# Mở GUI
+Nếu `uv` báo không có quyền tạo thư mục cache trong `~/.cache/uv`, đặt cache
+trong thư mục dự án rồi chạy lại bước đồng bộ:
+
+```bash
+export UV_CACHE_DIR="$PWD/uv-cache"
+uv sync --locked --all-extras --all-groups
+```
+
+Mở GUI:
+
+```bash
 uv run --locked --all-extras --all-groups python main.py
+```
 
-# Hoặc chạy A* CLI
+Hoặc chạy A* CLI với dataset mẫu:
+
+```bash
 uv run --locked --all-extras --all-groups python main.py --cli --dataset assets/datasets/sample_01.json
+```
+
+Chạy từng dòng lệnh riêng; không thêm dấu `\` ở cuối dòng. Nếu chỉ cần chạy
+CLI và đã có Python 3.12, có thể bỏ qua dependency GUI:
+
+```bash
+python3 main.py --cli --dataset assets/datasets/sample_01.json
 ```
 
 Hoặc dùng `python3` (phiên bản 3.12) và `pip` chuẩn:
@@ -95,10 +138,9 @@ Hoặc dùng `python3` (phiên bản 3.12) và `pip` chuẩn:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install ".[full]"
+python -m pip install ".[full]"
 python main.py
 ```
-
 ## Hướng dẫn chạy demo nhanh (GUI)
 
 1. **Mở ứng dụng:**
