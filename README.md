@@ -73,6 +73,47 @@ Chi tiết cài đặt nằm trong [docs/INSTALLATION.md](docs/INSTALLATION.md).
 `requirements.txt` được giữ để tham khảo tương thích. Quy trình chính thức dùng
 `pyproject.toml` và `uv.lock`.
 
+## Cài đặt & chạy từ source trên macOS / Linux
+
+File `.bat` và `.exe` chỉ dùng cho Windows. Trên macOS (MacBook) hoặc Linux,
+mở Terminal tại thư mục gốc của repository và chạy bằng `uv` (khuyên dùng):
+
+```bash
+# Cài uv nếu chưa có: curl -LsSf https://astral.sh/uv/install.sh | sh
+uv python install 3.12
+uv sync --locked --all-extras --all-groups
+
+# Mở GUI
+uv run --locked --all-extras --all-groups python main.py
+
+# Hoặc chạy A* CLI
+uv run --locked --all-extras --all-groups python main.py --cli --dataset assets/datasets/sample_01.json
+```
+
+Hoặc dùng `python3` (phiên bản 3.12) và `pip` chuẩn:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install ".[full]"
+python main.py
+```
+
+## Hướng dẫn chạy demo nhanh (GUI)
+
+1. **Mở ứng dụng:**
+   - **Windows (từ bản đóng gói):** tải và giải nén `KnapsackSolver-windows-x64.zip`, mở `KnapsackSolver.exe` (giữ thư mục `_internal` nằm cạnh file `.exe`).
+   - **Windows (từ source):** chạy `run.bat`.
+   - **macOS / Linux (từ source):** chạy `uv run --locked --all-extras --all-groups python main.py` (hoặc `python main.py` trong `.venv`).
+2. **Nạp hoặc sinh dữ liệu bài toán** (cột trái):
+   - Bấm **Tải JSON** hoặc **Tải CSV** và chọn các bộ mẫu trong `assets/datasets/` (ví dụ `sample_01.json`), hoặc
+   - Điều chỉnh `n_items`, `capacity_ratio`, `seed` rồi bấm **Sinh dữ liệu**, hoặc nhập/chỉnh trực tiếp bảng vật phẩm và `Capacity W`.
+3. **Chọn chế độ thuật toán:**
+   - Chọn **So sánh cả hai (A\* vs Firefly)** để đối chiếu trực tiếp nghiệm và tốc độ (hoặc chọn riêng **A\* Search** / **Firefly Algorithm**), chỉnh tham số nếu cần.
+4. **Bấm `Chạy` và đọc kết quả** (cột phải):
+   - Khung **Kết quả** hiển thị `status` (`optimal` với A\* khi chứng minh tối ưu), `total_value`, `total_weight / W`, `execution_time_ms`, các chỉ số mở rộng/cắt tỉa và danh sách vật phẩm được chọn.
+   - Khung **Biểu đồ hội tụ** hiển thị đường hội tụ qua từng vòng lặp của Firefly và đường tham chiếu tối ưu của A\* (khi A\* chứng minh được `optimal`).
+
 ## Chạy GUI
 
 ```bat

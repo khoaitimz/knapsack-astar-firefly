@@ -180,7 +180,7 @@ class ConvergenceCanvas(FigureCanvasQTAgg):
 
     def _draw_empty(self) -> None:
         self.axes.clear()
-        self.axes.set_title("Firefly convergence")
+        self.axes.set_title("Convergence / Reference")
         self.axes.set_xlabel("Iteration")
         self.axes.set_ylabel("Best value")
         self.axes.grid(True, alpha=0.3)
@@ -203,8 +203,17 @@ class ConvergenceCanvas(FigureCanvasQTAgg):
                 linewidth=1.4,
                 label=f"A* = {astar_value:.4g}",
             )
-        self.axes.set_title("Firefly convergence")
-        self.axes.set_xlabel("Iteration")
+        if history:
+            self.axes.set_title("Firefly convergence")
+            self.axes.set_xlabel("Iteration")
+        elif astar_value is not None:
+            self.axes.set_title("A* optimal reference (non-iterative)")
+            self.axes.set_xlabel("")
+            self.axes.set_xticks([])
+        else:
+            self.axes.set_title("No iterative convergence data")
+            self.axes.set_xlabel("")
+            self.axes.set_xticks([])
         self.axes.set_ylabel("Best value")
         self.axes.grid(True, alpha=0.3)
         if history or astar_value is not None:

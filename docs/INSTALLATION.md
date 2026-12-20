@@ -66,6 +66,33 @@ Dataset mẫu nằm trong `_internal/assets/datasets/` của bản giải nén v
 đường dẫn do chương trình hoặc benchmark API trả về. Khi báo lỗi, gửi ảnh lỗi,
 phiên bản Windows, lệnh đã dùng và dataset liên quan.
 
+## Cách 3 – Chạy từ source trên macOS / Linux
+
+File `.bat` và bản đóng gói `.exe` chỉ hỗ trợ Windows. Trên macOS (MacBook) hoặc
+Linux, dùng Terminal tại thư mục gốc của project:
+
+```bash
+# Cài uv nếu chưa có: curl -LsSf https://astral.sh/uv/install.sh | sh
+uv python install 3.12
+uv sync --locked --all-extras --all-groups
+uv run --locked --all-extras --all-groups python main.py
+```
+
+Hoặc dùng `python3` (yêu cầu Python 3.12) với `venv` và `pip`:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install ".[full]"
+python main.py
+```
+
+Chạy A* CLI trên macOS / Linux:
+
+```bash
+python main.py --cli --dataset assets/datasets/sample_01.json
+```
+
 ## Giới hạn
 
 - Build chưa được xác nhận trên máy Windows sạch trong phiên làm việc hiện tại.
