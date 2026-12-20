@@ -6,7 +6,22 @@ Solvers:
 - FireflyConfig: Configuration parameters dataclass for Firefly Algorithm.
 """
 
-from algorithms.astar import solve_astar
-from algorithms.firefly import FireflyConfig, solve_firefly
-
 __all__ = ["solve_astar", "solve_firefly", "FireflyConfig"]
+
+
+def __getattr__(name: str):
+    """Load a solver only when the caller requests it.
+
+    A* uses only the standard library and core package. Keeping Firefly's
+    NumPy dependency lazy lets the CLI run A* without importing the optional
+    metaheuristic stack.
+    """
+    if name == "solve_astar":
+        from algorithms.astar import solve_astar
+
+        return solve_astar
+    if name in {"solve_firefly", "FireflyConfig"}:
+        from algorithms.firefly import FireflyConfig, solve_firefly
+
+        return {"solve_firefly": solve_firefly, "FireflyConfig": FireflyConfig}[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

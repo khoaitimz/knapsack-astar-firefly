@@ -15,6 +15,18 @@ from core.dataset import generate_dataset, load_dataset_csv, load_dataset_json
 from core.knapsack import Item, KnapsackProblem, SolutionResult
 
 
+def _resolve_dataset_path(path: Path) -> Path:
+    """Resolve a dataset from the current directory or a frozen bundle."""
+    if path.is_file():
+        return path
+    if getattr(sys, "frozen", False):
+        bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        bundled_path = bundle_root / path
+        if bundled_path.is_file():
+            return bundled_path
+    return path
+
+
 def run_cli_demo(
     problem: KnapsackProblem | None = None,
     time_limit_sec: float = 5.0,
@@ -106,11 +118,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         problem = None
         if args.dataset is not None:
-            extension = args.dataset.suffix.lower()
+            dataset_path = _resolve_dataset_path(args.dataset)
+            extension = dataset_path.suffix.lower()
             if extension == ".json":
-                problem = load_dataset_json(str(args.dataset))
+                problem = load_dataset_json(str(dataset_path))
             elif extension == ".csv":
-                problem = load_dataset_csv(str(args.dataset))
+                problem = load_dataset_csv(str(dataset_path))
             else:
                 raise ValueError("Dataset must be a .json or .csv file.")
         elif args.n_items is not None:

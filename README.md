@@ -20,7 +20,12 @@ Dự án cài đặt và so sánh hai phương pháp giải 0/1 Knapsack:
 
 ```text
 main.py
-requirements.txt
+pyproject.toml          dependency declaration
+uv.lock                 locked reproducible environment
+setup.bat               Windows setup through uv
+run.bat                 launch source application
+build.bat               build Windows onedir package
+KnapsackSolver.spec     PyInstaller configuration
 core/                 Item, KnapsackProblem, dataset, evaluation
 algorithms/           solve_astar, solve_firefly, FireflyConfig
 gui/main_window.py    PySide6 + SolverWorker (QThread)
@@ -32,37 +37,46 @@ docs/
 assets/datasets/
 ```
 
-## Cài đặt
+## Cài đặt từ source trên Windows
 
-Python >= 3.10. Chạy các lệnh từ thư mục gốc của repository.
+Môi trường chuẩn là Python 3.12 x64 được `uv` quản lý. Thành viên mới chỉ cần
+cài Git, clone repository, mở Command Prompt tại thư mục gốc và chạy:
 
-Linux/macOS:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+```bat
+setup.bat
 ```
 
-Windows PowerShell:
+Script tự cài `uv` nếu thiếu, tải Python 3.12, tạo `.venv`, cài dependency theo
+`uv.lock` và kiểm tra import. Không cần cài Python hoặc từng thư viện thủ công.
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+Sau đó chạy GUI bằng:
+
+```bat
+run.bat
 ```
 
-Thư viện: `numpy`, `PySide6`, `matplotlib`, `pytest`. Dùng `python -m pytest`
-trong môi trường vừa kích hoạt để tránh chọn nhầm Python. Không có dependency
-runtime mới sau các sửa lỗi audit. Lượt kiểm chứng dưới đây dùng Python 3.12.7
-và pytest 9.2.0 (có báo cáo subtest); với pytest cũ, `pytest-subtests` là tùy chọn
-để có thống kê subtest tương tự, không bắt buộc để chạy các unittest.
-Import A* hiện cũng nạp Firefly và NumPy qua `algorithms/__init__.py`.
+Chạy A* CLI bằng:
+
+```bat
+run.bat --cli --dataset assets\datasets\sample_01.json
+run.bat --n-items 20 --seed 42 --time-limit 5 --max-expanded-nodes 100000
+```
+
+Chạy test:
+
+```bat
+uv run --locked --all-extras --all-groups python -m pytest tests -q
+```
+
+Chi tiết cài đặt nằm trong [docs/INSTALLATION.md](docs/INSTALLATION.md).
+
+`requirements.txt` được giữ để tham khảo tương thích. Quy trình chính thức dùng
+`pyproject.toml` và `uv.lock`.
 
 ## Chạy GUI
 
-```powershell
-python main.py
+```bat
+run.bat
 ```
 
 Cửa sổ `KnapsackMainWindow`: nhập bảng vật phẩm, tải JSON/CSV từ `assets/datasets/`,
@@ -76,15 +90,33 @@ GUI khóa các thao tác chỉnh dataset khi chạy, dùng snapshot bài toán v
 để bỏ callback cũ, đồng thời chặn khởi chạy worker chồng. Capacity dùng ô văn bản
 và định dạng `.17g` để giữ giá trị float khi nạp. Đóng cửa sổ yêu cầu interruption
 hợp tác, chờ tối đa 2 giây, không dùng `terminate()`.
-**Giới hạn còn mở:** hủy Compare trong bước A* chưa phát signal `cancelled`;
-xem [interface](docs/INTERFACE_CONTRACT.md#5-gui-và-solverworker).
+Xem [interface](docs/INTERFACE_CONTRACT.md#5-gui-và-solverworker) để biết
+contract của worker và các giới hạn đã ghi nhận.
+
+## Đóng gói Windows
+
+Sau khi `setup.bat` hoàn tất, tạo bản onedir và ZIP bằng:
+
+```bat
+build.bat
+```
+
+Kết quả là `dist\KnapsackSolver\KnapsackSolver.exe` và
+`dist\KnapsackSolver-windows-x64.zip`. Bản phân phối đã chứa runtime Python và
+dependency cần thiết. Bản build local và CLI frozen đã được smoke test. Khả năng
+chạy trên máy sạch chưa có Python vẫn cần xác minh riêng.
+
+Workflow GitHub Actions tại
+`.github/workflows/build-windows.yml` chạy test và upload ZIP. Workflow không tự
+push code hoặc tạo release. Hướng dẫn build nằm trong
+[docs/BUILD_WINDOWS.md](docs/BUILD_WINDOWS.md).
 
 CLI:
 
-```powershell
-python main.py --cli --dataset assets/datasets/sample_01.json
-python main.py --n-items 20 --seed 42 --time-limit 5 --max-expanded-nodes 100000
-python main.py --help
+```bat
+run.bat --cli --dataset assets\datasets\sample_01.json
+run.bat --n-items 20 --seed 42 --time-limit 5 --max-expanded-nodes 100000
+run.bat --help
 ```
 
 CLI hiện chỉ chạy A*. `--dataset` hoặc `--n-items` cũng chọn CLI. Firefly chạy
@@ -97,8 +129,8 @@ GUI chưa chuyển kết quả sang benchmark. Xem [dữ liệu](docs/DATA.md),
 
 ## Chạy thực nghiệm
 
-```powershell
-python experiments/benchmark.py
+```bat
+uv run --locked --all-extras --all-groups python experiments/benchmark.py
 ```
 
 Bộ kịch bản có 28 dataset: n = 10, 15, 20, 30, 50, 100, 200 và bốn dạng:
@@ -148,8 +180,8 @@ gap. GUI cũng phân biệt tối ưu / best-known / chưa đủ dữ liệu.
 
 `optimal` nghĩa là A* đã xử lý/tỉa hết frontier; `max_expanded` và `time_limit`
 chỉ cho nghiệm tốt nhất hiện có. Firefly `max_iter` không chứng minh tối ưu.
-Cancellation ở API solver hiện dùng chung status `time_limit`; worker thường
-phát signal hủy riêng và không công bố kết quả bị hủy.
+Khi solver dừng theo yêu cầu hủy, kết quả giữ nghiệm khả thi với `status=feasible`
+và `termination_reason=cancelled`. Worker phát signal hủy riêng.
 
 Export chỉ công bố thư mục `run-<uuid>/` khi đã ghi xong CSV/JSON/PNG;
 lỗi giữa chừng được truyền ra và thư mục tạm của lượt đó được dọn. Không ghi
@@ -173,31 +205,12 @@ không hợp lệ gây `ValueError`. Đây không phải phép chứng minh đ�
 
 ## Kiểm thử
 
-```powershell
-python -m pytest tests/ -v
-```
+Các test tích hợp cần extra `full` và nhóm `dev`. Để chạy ở chế độ offscreen
+trong Command Prompt, dùng lệnh sau.
 
-Hoặc: `python -m unittest discover -s tests -v`.
-
-Test integration import cả GUI và benchmark, cần đủ thư viện trong
-`requirements.txt`. Trên Linux/macOS headless:
-
-```bash
-QT_QPA_PLATFORM=offscreen python -m pytest tests/ -v
-```
-
-Kết quả kiểm chứng ngày 14/12/2026 trên working tree sau sửa audit:
-**167 test method được collect; 165 method đạt hoàn toàn, 2 method không đạt**,
-không skip. Pytest in `166 passed, 1107 subtests passed, 2 failed` vì một failure
-nằm trong subtest của method cha vẫn được ghi pass. Unit/component riêng đạt
-137 test và 1.099 subtest. Hai lỗi còn mở: Compare thiếu signal cancellation
-khi hủy trong A*, và Firefly cắt attractiveness về 0 quá sớm khi tích > 709.
-Các ca tái hiện nằm ở `tests/test_audit_integration.py`; không được bỏ qua chúng.
-
-Chạy riêng nhóm integration/GUI và ca hậu kiểm:
-
-```bash
-QT_QPA_PLATFORM=offscreen python -m pytest tests/test_integration.py tests/test_audit_integration.py tests/test_gui_worker.py tests/test_gui_dataset.py tests/test_gui_lifecycle.py -q -ra
+```bat
+set "QT_QPA_PLATFORM=offscreen"
+uv run --locked --all-extras --all-groups python -m pytest tests -q -ra
 ```
 
 GUI được kiểm tra tự động offscreen và đóng cửa sổ qua subprocess, không thay

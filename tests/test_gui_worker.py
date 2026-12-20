@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QThread, Qt
+from PySide6.QtCore import QThread, QTimer, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.knapsack import Item, KnapsackProblem, SolutionResult
@@ -88,6 +89,7 @@ class TestGuiWorkerLifecycle(unittest.TestCase):
         self.assertIsNone(self.window.worker)
         self.assertEqual(self.window._astar_result.total_value, 10.0)
         self.assertTrue(self.window.run_btn.isEnabled())
+        self.assertFalse(self.window.cancel_btn.isEnabled())
 
     def test_error_releases_worker(self) -> None:
         with (
@@ -98,6 +100,8 @@ class TestGuiWorkerLifecycle(unittest.TestCase):
             _pump(self.app, lambda: self.window.worker is None)
         self.assertFalse(self.window.is_solver_busy())
         self.assertEqual(self.window.status_label.text(), "Lỗi.")
+        self.assertTrue(self.window.run_btn.isEnabled())
+        self.assertFalse(self.window.cancel_btn.isEnabled())
 
     def test_cancel_does_not_use_terminate(self) -> None:
         with (
@@ -107,11 +111,59 @@ class TestGuiWorkerLifecycle(unittest.TestCase):
             self.window.run_solver("astar")
             _pump(self.app, self.window.is_solver_busy, timeout_sec=1.0)
             job = self.window._active_job_id
-            self.window.cancel_solver()
+            QTest.mouseClick(self.window.cancel_btn, Qt.MouseButton.LeftButton)
             _pump(self.app, lambda: not self.window.is_solver_busy())
             terminate.assert_not_called()
         self.assertEqual(self.window.status_label.text(), "Đã hủy.")
         self.assertEqual(job, 1)
+
+    def test_cancel_button_keeps_run_disabled_until_worker_finishes(self) -> None:
+        for mode, phase in (("astar", "astar"), ("firefly", "firefly"),
+                            ("compare", "astar"), ("compare", "firefly")):
+            with self.subTest(mode=mode, phase=phase):
+                entered, observed_cancel, allow_return = Event(), Event(), Event()
+
+                def cooperative_solver(*args, stop_check=None, **kwargs):
+                    entered.set()
+                    deadline = time.monotonic() + 3.0
+                    while not stop_check() and time.monotonic() < deadline:
+                        time.sleep(0.001)
+                    if stop_check():
+                        observed_cancel.set()
+                        allow_return.wait(3.0)
+                    return _ok_result()
+
+                with (
+                    patch.object(gw, "solve_astar", cooperative_solver if phase == "astar" else _fast_astar),
+                    patch.object(gw, "solve_firefly", cooperative_solver if phase == "firefly" else _fast_astar),
+                ):
+                    try:
+                        self.assertFalse(self.window.cancel_btn.isEnabled())
+                        self.window.mode_combo.setCurrentIndex(self.window.mode_combo.findData(mode))
+                        QTest.mouseClick(self.window.run_btn, Qt.MouseButton.LeftButton)
+                        _pump(self.app, entered.is_set)
+                        worker = self.window.worker
+                        self.assertTrue(self.window.cancel_btn.isEnabled())
+                        self.assertFalse(self.window.run_btn.isEnabled())
+
+                        QTest.mouseClick(self.window.cancel_btn, Qt.MouseButton.LeftButton)
+                        self.assertFalse(self.window.cancel_btn.isEnabled())
+                        self.assertEqual(self.window.status_label.text(), "Đang hủy...")
+                        gui_tick = Event()
+                        QTimer.singleShot(0, gui_tick.set)
+                        _pump(self.app, lambda: observed_cancel.is_set() and gui_tick.is_set())
+                        QTest.mouseClick(self.window.run_btn, Qt.MouseButton.LeftButton)
+                        self.window.run_solver(mode)
+                        self.assertIs(self.window.worker, worker)
+                        self.assertFalse(self.window.run_btn.isEnabled())
+                    finally:
+                        allow_return.set()
+                    _pump(self.app, lambda: self.window.worker is None)
+                    self.assertTrue(self.window.run_btn.isEnabled())
+                    self.assertFalse(self.window.cancel_btn.isEnabled())
+                    self.assertEqual(self.window.status_label.text(), "Đã hủy.")
+                    self.assertIsNone(self.window._astar_result)
+                    self.assertIsNone(self.window._firefly_result)
 
     def test_compare_cancel_restores_ui_and_precedes_thread_finished(self) -> None:
         entered = Event()
