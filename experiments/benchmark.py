@@ -9,10 +9,12 @@ import csv
 import hashlib
 import json
 import math
+import platform
 import statistics
 import sys
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +156,11 @@ def run_benchmark(
                 "pruned_nodes": int(astar_res.metrics.get("pruned_nodes", 0)),
                 "iterations": 0,
                 "final_history_value": 0.0,
+                "seed": None,
+                "population_size": 0,
+                "max_iterations": 0,
+                "time_limit_sec": float(astar_time_limit_sec),
+                "max_expanded_nodes": int(astar_max_expanded_nodes),
             }
         )
 
@@ -193,6 +200,11 @@ def run_benchmark(
                     "pruned_nodes": 0,
                     "iterations": int(fa_res.metrics.get("iterations", 0)),
                     "final_history_value": float(history[-1]) if history else 0.0,
+                    "seed": run_seed,
+                    "population_size": int(run_cfg.population_size),
+                    "max_iterations": int(run_cfg.max_iterations),
+                    "time_limit_sec": float(run_cfg.time_limit_sec),
+                    "max_expanded_nodes": 0,
                 }
             )
 
@@ -392,6 +404,16 @@ def export_benchmark_results(
             with (staging / filenames[json_key]).open("w", encoding="utf-8") as f:
                 json.dump(rows, f, indent=2)
         plot_paths = _save_plots(records, summaries, staging)
+        if records:
+            metadata = {
+                "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "python_version": platform.python_version(),
+                "platform": platform.platform(),
+                "record_count": len(records),
+                "summary_count": len(summaries),
+            }
+            with (staging / "benchmark_metadata.json").open("w", encoding="utf-8") as f:
+                json.dump(metadata, f, indent=2)
         staging.rename(run_path)
 
     result = {key: str(run_path / filename) for key, filename in filenames.items()}

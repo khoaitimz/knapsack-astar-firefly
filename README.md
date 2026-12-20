@@ -284,7 +284,10 @@ Benchmark nhóm theo `problem_id` (SHA-256 của capacity, ID/value/weight và t
 tự vật phẩm), không theo tên. Trước khi ghi records, benchmark kiểm tra lại
 vector, chỉ số chọn, tổng value/weight, capacity, feasibility và status; kết quả
 không hợp lệ gây `ValueError`. Đây không phải phép chứng minh độc lập rằng A*
-đã tối ưu. Records chưa lưu vector nghiệm, seed/config, thông tin máy hay commit.
+đã tối ưu. Records lưu kèm cấu hình chạy (`seed`, `population_size`,
+`max_iterations`, `time_limit_sec`, `max_expanded_nodes`) và mỗi lần export có
+thêm [`benchmark_metadata.json`](experiments/results/benchmark_metadata.json)
+ghi nhận thời điểm UTC, phiên bản Python và nền tảng chạy.
 
 ## Kiểm thử
 
@@ -304,20 +307,14 @@ Bộ test xanh trong miền đã thử không chứng minh đúng trên mọi đ
 
 ## Kết quả thực nghiệm đang lưu
 
-**Snapshot lịch sử của source nền `78164e0`, không phải kết quả benchmark mới
-sau sửa audit.** Chưa chạy lại bộ 28 dataset để thay bảng dưới đây bằng số đo
-của working tree hiện tại. Kiểm chứng mới chỉ xác nhận luồng Benchmark, tính
-nhất quán export và tái lập trên dataset nhỏ; không suy ra kết luận hiệu năng
-mới. Records lịch sử thiếu `problem_id` không được đưa trực tiếp vào summary
-API hiện tại. Các nhãn optimal/gap lịch sử chưa được chứng nhận lại bằng solver
-đã sửa; bảng chỉ giữ để truy vết, không dùng làm kết luận khoa học hiện tại.
+**Kết quả benchmark mới nhất đã được chạy lại trên code hiện tại** (cập nhật
+ngày 20/12/2026 trên `Windows-11-10.0.26300-SP0`, Python 3.12.16, lưu tại
+[`benchmark_metadata.json`](experiments/results/benchmark_metadata.json)).
 
 Bảng được tổng hợp và làm tròn từ
 [`benchmark_records.json`](experiments/results/benchmark_records.json) và
-[`benchmark_summary.json`](experiments/results/benchmark_summary.json).
-CSV/JSON khớp nhau; cả 35 ô số liệu khớp phép tính lại và bốn PNG tái tạo được
-giống hệt từ dữ liệu này. Records chưa lưu CPU/OS, thời điểm hoặc commit của
-lần đo gốc; metadata PNG chỉ nêu phiên bản Matplotlib, chưa đủ mô tả môi trường.
+[`benchmark_summary.json`](experiments/results/benchmark_summary.json) (308
+records, 28 summary, kèm `problem_id` và cấu hình chạy đầy đủ).
 
 Runtime và value là trung bình 4 kịch bản mỗi n; thời gian FA là mean của
 10 lượt mỗi kịch bản. Cột gap là trung bình các gap khả dụng: 4 kịch bản ở
@@ -326,23 +323,18 @@ Trạng thái `optimal` trong bảng là trạng thái do A* ghi nhận.
 
 | n | A* (ms) | FA (ms) | A* value | FA mean | Gap % (khi A* optimal) | A* status |
 | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 10 | 0.71 | 179 | 170 | 156 | 5.2 | 4/4 optimal |
-| 15 | 11.4 | 207 | 249 | 226 | 7.5 | 4/4 optimal |
-| 20 | 112 | 229 | 343 | 308 | 8.6 | 4/4 optimal |
-| 30 | 327 | 110 | 535 | 444 | 19.2 | 3 optimal, 1 `max_expanded` (correlated) |
-| 50 | 496 | 146 | 969 | 777 | 21.5 | 3 optimal, 1 `max_expanded` (correlated) |
-| 100 | 789 | 79 | 1828 | 1375 | 28.4 | 3 optimal, 1 `max_expanded` (correlated) |
-| 200 | 1276 | 147 | 3574 | 2637 | 30.5 | 3 optimal, 1 `time_limit` (correlated, ~5000 ms) |
+| 10 | 3.64 | 1510 | 170 | 156 | 5.2 | 4/4 optimal |
+| 15 | 76.9 | 1960 | 249 | 226 | 7.4 | 4/4 optimal |
+| 20 | 818 | 2460 | 343 | 308 | 8.6 | 4/4 optimal |
+| 30 | 1250 | 1360 | 535 | 444 | 19.2 | 3 optimal, 1 `time_limit` (correlated) |
+| 50 | 1280 | 3220 | 969 | 775 | 21.9 | 3 optimal, 1 `time_limit` (correlated) |
+| 100 | 1380 | 2860 | 1828 | 1375 | 28.4 | 3 optimal, 1 `time_limit` (correlated) |
+| 200 | 1950 | 4890 | 3574 | 2634 | 30.6 | 3 optimal, 1 `time_limit` (correlated, ~5001 ms) |
 
-Trong snapshot, A* báo `optimal` trên `random` / `tight` / `wide` tới n=200;
-các bài correlated chạm giới hạn từ n=30. FA có runtime trung bình thấp hơn
-từ n=30, nhưng kết quả này chịu ảnh hưởng mạnh của correlated. Riêng n=200,
-A* vẫn nhanh hơn trên ba dạng còn lại. Population/iterations FA cũng giảm
-khi n tăng, nên bảng chưa tách được tác động kích thước khỏi cấu hình.
-
-Đã chạy lại đầy đủ với source nền `78164e0`: cả 280 bản ghi Firefly khớp các
-trường ngoài runtime; value/weight A* cũng khớp. `correlated_n200` lần chạy
-lại chạm 100000 nút thay vì timeout, cho thấy trạng thái giới hạn phụ thuộc
-tốc độ môi trường. Runtime trong bảng là số đo snapshot, không phải cam kết
-cho máy khác. A* chỉ được đo một lần/dataset; 10 seed FA cùng một dataset
-chưa thay thế cho nhiều seed dataset khi kết luận hiệu năng tổng quát.
+A* báo `optimal` trên `random` / `tight` / `wide` tới n=200; các bài
+`correlated` chạm giới hạn `time_limit` (5000 ms) từ n=30 trở lên. Trên máy đo
+hiện tại, A* có runtime trung bình thấp hơn FA ở mọi kích thước n (do các bài
+`random` / `tight` / `wide` chạy nhanh, còn FA chạy 10 lượt mỗi bài với cấu
+hình `population_size`/`max_iterations` giảm dần khi n tăng: 20/80 → 16/50 →
+12/30). Runtime trong bảng phụ thuộc phần cứng/OS tại thời điểm đo; A* chỉ được
+đo một lần/dataset.
