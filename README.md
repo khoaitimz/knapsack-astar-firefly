@@ -9,12 +9,12 @@ Dự án cài đặt và so sánh hai phương pháp giải 0/1 Knapsack:
 
 ## Phân công
 
-| Thành viên | Phạm vi |
-| :--- | :--- |
-| TV1 | `core/`, `docs/DATA.md`, `assets/datasets/`, `tests/test_core.py` |
-| TV2 | `algorithms/astar.py`, `main.py`, `requirements.txt`, `.gitignore`, `tests/test_astar.py`, `docs/INTERFACE_CONTRACT.md` |
-| TV3 | `algorithms/firefly.py`, `docs/SUMMARY.md`, `tests/test_firefly.py` |
-| TV4 | `gui/`, `experiments/`, `tests/test_integration.py`, `README.md` |
+| Thành viên | MSSV | Phạm vi phụ trách chính | Phạm vi phụ trách báo cáo |
+| :--- | :--- | :--- | :--- |
+| Trần Nguyễn Quỳnh Trâm | 31251024490 | `core/`, `docs/DATA.md`, `assets/datasets/`, `tests/test_core.py` | Chương 1 |
+| Nguyễn Trang Nhật Mai | 31251022338 | `algorithms/astar.py`, `main.py`, `requirements.txt`, `.gitignore`, `tests/test_astar.py`, `docs/INTERFACE_CONTRACT.md` | Chương 2 |
+| Tạ Ngọc Bảo Ngân | 31251020415 | `algorithms/firefly.py`, `docs/SUMMARY.md`, `tests/test_firefly.py`, `gui/main_window.py`, `build.bat`, `KnapsackSolver.spec`, `setup.bat`, `run.bat`, `.github/workflows/build-windows.yml` | Chương 3 |
+| Nguyễn Tiến Tài | 31251026564 | `gui/`, `experiments/`, `tests/test_integration.py`, `README.md` | Chương 4 |
 
 ## Cấu trúc
 
